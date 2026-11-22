@@ -66,6 +66,9 @@ export async function GET(req: Request) {
     })
   } catch (e) {
     if (e instanceof Response) return e
-    return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    console.error('[auth/me] No se pudo verificar la sesión:', e instanceof Error ? e.message : 'database unavailable')
+    return Response.json({ error: 'No se pudo verificar la sesión. Volvé a intentar.' }, {
+      status: 503, headers: { 'Cache-Control': 'private, no-store', 'Retry-After': '5' },
+    })
   }
 }
