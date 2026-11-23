@@ -34,6 +34,33 @@ consultar los registros. La recepción automática requiere el webhook configura
 
 ## Condiciones y controles de envío
 
+### Segmentación en Contactos
+
+En **Contactos → Suscripción por WhatsApp**, seleccionar **Suscriptos ·
+autorización vigente**, **Pendientes de OK**, **Dados de baja** o **Por renovar**.
+El selector **Línea de suscripción** limita el resultado al número que recibió
+la autorización. Una línea sin estado seleccionado muestra sus registros de
+cualquier estado; sin ambos filtros se conserva la base habitual de contactos.
+
+El filtro usa la evidencia entrante y la revisión vigente, no la marca genérica
+`opt_in_marketing`. Respeta tanto la visibilidad de contactos como la de líneas.
+Se aplica por igual a tabla, conteo, selección completa, descargas y listas
+dinámicas; se puede guardar en una vista personal. Las bajas desaparecen de
+una audiencia dinámica de suscriptos al volver a resolverla.
+
+La tabla muestra las cuentas de contacto existentes. El contador de teléfonos
+únicos evita contar varias cuentas como personas distintas. Las suscripciones
+de teléfonos sin ficha siguen visibles en **Líneas → Suscripciones** y no se
+crean contactos automáticamente. Debajo del nombre se muestra línea, estado y
+fecha del registro. Esta segmentación no levanta blacklist ni autoriza envíos
+desde otra línea.
+
+Las pruebas `contact-subscriptions-postgres.test.ts` verifican estados,
+revisiones, normalización de teléfonos, cuentas duplicadas, permisos y listas
+dinámicas en PostgreSQL local. No requiere una migración nueva.
+
+### Controles
+
 - La configuración y los registros respetan la visibilidad de líneas y el
   permiso `lines.read`; editar requiere `lines.update` y las mismas reglas de
   propiedad que la edición de líneas. Un operador no edita líneas compartidas.

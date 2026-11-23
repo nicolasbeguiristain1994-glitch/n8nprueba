@@ -32,6 +32,8 @@ import { DownloadContactsModal } from '@/components/contacts/DownloadContactsMod
 import { SavedContactViews, CONTACT_COLUMNS, DEFAULT_CONTACT_VIEW, normalizeContactLines, type ContactViewState } from '@/components/contacts/SavedContactViews'
 import { ContactLineFilter } from '@/components/contacts/ContactLineFilter'
 import { ContactSendingLineFilter } from '@/components/contacts/ContactSendingLineFilter'
+import { ContactSubscriptionFilter } from '@/components/contacts/ContactSubscriptionFilter'
+import { SUBSCRIPTION_LABELS, type ContactSubscriptionStatus, type ContactSubscription } from '@/lib/contact-subscription-types'
 import type { ContactSender, ContactSendingLine } from '@/lib/contact-sending-lines'
 import { ContactMessages } from '@/components/contacts/ContactMessages'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
@@ -59,6 +61,7 @@ const MissingPhoneTab = dynamic(loadMissingPhoneTab, { loading: tabLoading })
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface Contact {
+  subscriptions?: ContactSubscription[]
   last_movement_date?: string | null; days_since_last_movement?: number | null
   last_broadcast_at?: string | null; days_since_last_broadcast?: number | null
   history_error?: boolean
@@ -190,6 +193,9 @@ export default function Contacts() {
   // ── Datos ─────────────────────────────────────────────────────────────────
   const [contacts, setContacts] = useState<Contact[]>([])
   const [sendingLine,setSendingLine] = useState('')
+  const [subscriptionStatus,setSubscriptionStatus] = useState<ContactSubscriptionStatus|''>('')
+  const [subscriptionLine,setSubscriptionLine] = useState('')
+  const [uniquePhones,setUniquePhones] = useState<number|null>(null)
   const [sendingMode,setSendingMode] = useState<'assigned'|'other'>('assigned')
   const [sendingLines,setSendingLines] = useState<ContactSendingLine[]>([])
   const [sendingLinesError,setSendingLinesError] = useState<string|null>(null)
@@ -249,7 +255,7 @@ export default function Contacts() {
   // ── Listas ────────────────────────────────────────────────────────────────
   const [lists, setLists]             = useState<ContactList[]>([])
   const [filterList, setFilterList]   = useState('')
-  const hasActiveFilters = !!(sendingLine || search || segments.length > 0 || filterGaming || filterPanel || filterLinea.length > 0 ||
+  const hasActiveFilters = !!(subscriptionStatus || subscriptionLine || sendingLine || search || segments.length > 0 || filterGaming || filterPanel || filterLinea.length > 0 ||
     broadcast.mode || filterRecent || filterActividad.length > 0 || filterAntiguedad.length > 0 || filterPlataforma || filterSinMovimiento || filterTag || filterList || hasInactivityFilter(inactivity))
 
   const [showListsMenu, setShowListsMenu] = useState(false)
@@ -415,10 +421,11 @@ export default function Contacts() {
   const buildContactParams = useCallback(() => new URLSearchParams({
     q: search, segment: segments.join(','), gaming: filterGaming, panel: filterPanel.trim(),
     sending_line:sendingLine,sending_mode:sendingMode,
+    subscription_status:subscriptionStatus,subscription_line:subscriptionLine,
     linea: filterLinea.join(','), actividad: filterActividad.join(','), antiguedad: filterAntiguedad.join(','),
     list_id: filterList, plataforma: filterPlataforma,
     sin_movimiento: String(filterSinMovimiento), tag: filterTag, depositos_recientes: filterRecent, ...inactivityParams(inactivity), ...broadcastParams(broadcast),
-  }), [search, segments, filterGaming, filterPanel, filterLinea, filterActividad,sendingLine,sendingMode,
+  }), [search, segments, filterGaming, filterPanel, filterLinea, filterActividad,sendingLine,sendingMode,subscriptionStatus,subscriptionLine,
     filterAntiguedad, filterList, filterPlataforma, filterSinMovimiento, filterTag, inactivity, filterRecent, broadcast])
 
   const audienceKey = buildContactParams().toString()
@@ -506,12 +513,13 @@ export default function Contacts() {
     q.set('history', 'deferred')
     q.set('sending_details','true')
     setLoadError(null)
-    fetchJson<{ contacts: Contact[]; total: number }>(`/api/contacts?${q}`, { signal: controller.signal })
+    fetchJson<{ contacts: Contact[]; total: number; unique_phones?: number }>(`/api/contacts?${q}`, { signal: controller.signal })
       .then(d => {
         if (request !== contactLoadRequest.current) return
         const visible = d.contacts || []
         for (const c of visible) selectedPhones.current[c.id] = c.phone_number
         setContacts(visible); setTotal(d.total || 0)
+        setUniquePhones(d.unique_phones ?? null)
         if (!visible.length) return
         // History must not block searching, selection or pagination. A request
         // fence also protects the next audience when an old response arrives.
@@ -585,8 +593,9 @@ export default function Contacts() {
 
   // Resetear página al cambiar filtros
   const resetPage = useCallback(() => setPagination(p => ({ ...p, pageIndex: 0 })), [])
-  const viewState: ContactViewState = {sendingLine,sendingMode,broadcast,quality:'',recent:filterRecent,search,segments,gaming:filterGaming,panel:filterPanel,linea:filterLinea,lineaSub:'',inactivity,actividad:filterActividad,antiguedad:filterAntiguedad,plataforma:filterPlataforma,sinMovimiento:filterSinMovimiento,tag:filterTag,list:filterList,columns:contactColumns}
+  const viewState: ContactViewState = {subscriptionStatus,subscriptionLine,sendingLine,sendingMode,broadcast,quality:'',recent:filterRecent,search,segments,gaming:filterGaming,panel:filterPanel,linea:filterLinea,lineaSub:'',inactivity,actividad:filterActividad,antiguedad:filterAntiguedad,plataforma:filterPlataforma,sinMovimiento:filterSinMovimiento,tag:filterTag,list:filterList,columns:contactColumns}
   const applyView = (v: ContactViewState) => {
+    setSubscriptionStatus(v.subscriptionStatus||'');setSubscriptionLine(v.subscriptionLine||'');setUniquePhones(null)
     setSendingLine(v.sendingLine||'');setSendingMode(v.sendingMode||'assigned')
     setBroadcast(v.broadcast || EMPTY_BROADCAST);setFilterRecent(v.recent||'');setSearch(v.search);setSegments(v.segments);setFilterGaming(v.gaming);setFilterPanel(v.panel);setFilterLinea(normalizeContactLines(v.linea));setInactivity(normalizeContactInactivity(v.inactivity));setFilterActividad(v.actividad);setFilterAntiguedad(v.antiguedad);setFilterPlataforma(v.plataforma);setFilterSinMovimiento(v.sinMovimiento);setFilterTag(v.tag);setFilterList(v.list);setContactColumns(v.columns);setRowSelection({});resetPage()
   }
@@ -1130,6 +1139,11 @@ export default function Contacts() {
                 ))}
               </div>
             )}
+            {row.original.subscriptions?.map(subscription=><div key={subscription.line_id} className="mt-1 text-xs leading-relaxed">
+              <p className={subscription.status==='subscribed'?'text-success font-medium':'text-muted-foreground'}>{SUBSCRIPTION_LABELS[subscription.status]}</p>
+              <p className="text-muted-foreground">{subscription.line_name}{subscription.line_phone?` · ${subscription.line_phone}`:''}</p>
+              <time className="text-muted-foreground" dateTime={subscription.occurred_at}>{new Date(subscription.occurred_at).toLocaleString('es-AR')}</time>
+            </div>)}
           </div>
         )
       },
@@ -1607,8 +1621,10 @@ export default function Contacts() {
             onChange={e => { setSearch(e.target.value); resetPage() }} />
         </div>
       </div>
-      {(activeFilterLabels.length>0||sendingLine)&&<div className="flex flex-wrap items-center gap-1.5" aria-label="Filtros activos">{sendingLine&&<span className="rounded-md border bg-muted/40 px-2 py-1 text-xs">{sendingLine==='unassigned'?'Sin línea de envío asignada':`${sendingMode==='other'?'Otras líneas distintas de':'Línea de envío'}: ${sendingLines.find(line=>line.id===sendingLine)?.name||'seleccionada'}`}</span>}{activeFilterLabels.map(label=><span key={String(label)} className="max-w-full break-words rounded-md border bg-muted/40 px-2 py-1 text-xs">{label}</span>)}<Button variant="ghost" size="sm" onClick={()=>applyView({...DEFAULT_CONTACT_VIEW,columns:contactColumns})}>Limpiar filtros</Button></div>}
+      {(activeFilterLabels.length>0||sendingLine||subscriptionStatus||subscriptionLine)&&<div className="flex flex-wrap items-center gap-1.5" aria-label="Filtros activos">{subscriptionStatus&&<span className="rounded-md border bg-muted/40 px-2 py-1 text-xs">{SUBSCRIPTION_LABELS[subscriptionStatus]}</span>}{subscriptionLine&&<span className="rounded-md border bg-muted/40 px-2 py-1 text-xs">Suscripción: {sendingLines.find(line=>line.id===subscriptionLine)?.name||'línea seleccionada'}</span>}{sendingLine&&<span className="rounded-md border bg-muted/40 px-2 py-1 text-xs">{sendingLine==='unassigned'?'Sin línea de envío asignada':`${sendingMode==='other'?'Otras líneas distintas de':'Línea de envío'}: ${sendingLines.find(line=>line.id===sendingLine)?.name||'seleccionada'}`}</span>}{activeFilterLabels.map(label=><span key={String(label)} className="max-w-full break-words rounded-md border bg-muted/40 px-2 py-1 text-xs">{label}</span>)}<Button variant="ghost" size="sm" onClick={()=>applyView({...DEFAULT_CONTACT_VIEW,columns:contactColumns})}>Limpiar filtros</Button></div>}
       <div id="contact-filters" role="region" aria-label="Filtros de contactos" className="space-y-3 rounded-xl border bg-card p-3">
+      <ContactSubscriptionFilter status={subscriptionStatus} line={subscriptionLine} lines={sendingLines} uniquePhones={loading||loadError?null:uniquePhones}
+        onChange={(status,line)=>{setSubscriptionStatus(status);setSubscriptionLine(line);setUniquePhones(null);setRowSelection({});resetPage()}} />
       <ContactSendingLineFilter line={sendingLine} mode={sendingMode} lines={sendingLines} error={sendingLinesError}
         onRetry={()=>setSendingLinesReload(value=>value+1)} onChange={(line,mode)=>{setSendingLine(line);setSendingMode(mode);setRowSelection({});resetPage()}} />
       <div className="flex flex-wrap gap-2">

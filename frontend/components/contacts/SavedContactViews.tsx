@@ -6,8 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { EMPTY_INACTIVITY, inactivityError, normalizeContactInactivity, type InactivityRange } from '@/lib/inactivity-range'
+import { SUBSCRIPTION_LABELS, type ContactSubscriptionStatus } from '@/lib/contact-subscription-types'
 
 export interface ContactViewState {
+  subscriptionStatus?: ContactSubscriptionStatus | ''; subscriptionLine?: string
   sendingLine?: string; sendingMode?: 'assigned' | 'other'
   broadcast?: BroadcastRange
   quality?: string; recent?: string
@@ -24,13 +26,15 @@ export function normalizeContactLines(value: string | string[]): string[] {
     .sort((a, b) => Number(a) - Number(b))
 }
 const normalizeView = (state: ContactViewState): ContactViewState => {
-  const {sendingLine,sendingMode,...rest}=state
-  return {sendingLine:sendingLine||'',sendingMode:sendingMode||'assigned',...rest,linea:normalizeContactLines(state.linea),inactivity:normalizeContactInactivity(state.inactivity)}
+  const {sendingLine,sendingMode,subscriptionStatus,subscriptionLine,...rest}=state
+  return {sendingLine:sendingLine||'',sendingMode:sendingMode||'assigned',subscriptionStatus:subscriptionStatus||'',subscriptionLine:subscriptionLine||'',...rest,linea:normalizeContactLines(state.linea),inactivity:normalizeContactInactivity(state.inactivity)}
 }
 
 export function isContactView(value: unknown): value is ContactViewState {
   if (!value || typeof value !== 'object') return false
   const v = value as ContactViewState
+  if (v.subscriptionStatus!==undefined && v.subscriptionStatus!=='' && !Object.hasOwn(SUBSCRIPTION_LABELS,v.subscriptionStatus)) return false
+  if (v.subscriptionLine!==undefined && typeof v.subscriptionLine!=='string') return false
   if (v.sendingLine!==undefined && typeof v.sendingLine!=='string') return false
   if (v.sendingMode!==undefined && !['assigned','other'].includes(v.sendingMode)) return false
   return (v.broadcast===undefined || (v.broadcast!==null && typeof v.broadcast==='object' && ['mode','period','days','from','to'].every(k=>typeof v.broadcast![k as keyof BroadcastRange]==='string') && !broadcastError(v.broadcast))) && (v.quality===undefined||typeof v.quality==='string') && (v.recent===undefined||typeof v.recent==='string') && ['search','gaming','panel','lineaSub','plataforma','tag','list'].every(k=>typeof v[k as keyof ContactViewState]==='string') &&

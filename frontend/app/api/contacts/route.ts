@@ -11,6 +11,7 @@ import { audit } from '@/lib/audit'
 import { resolvedContactFilters, ContactFilterError } from '@/lib/contact-filters'
 import { getAppSetting } from '@/lib/app-settings'
 import { readContactSenders } from '@/lib/contact-sending-lines'
+import { readContactSubscriptions } from '@/lib/contact-subscriptions'
 
 export async function GET(req: NextRequest) {
   const auth = await checkPermissionWithUser(req, 'contacts', 'read')
@@ -41,7 +42,8 @@ export async function GET(req: NextRequest) {
     const limit = download ? 100000 : 50
     const offset = (download ? from : 0) + (page - 1) * limit
     const profile = segmentationSQL()
-    const [rows, [{ count }]] = await Promise.all([
+    const subscriptionFiltered = !!(sp.get('subscription_status') || sp.get('subscription_line'))
+    const [rows, [{ count, unique_phones }]] = await Promise.all([
       contactRead<{ id: string; phone_number: string } & Record<string, unknown>>(`
       SELECT id, phone_number, first_name, last_name, email,
         status, opt_in_marketing AS opt_in, created_at, ${profile.segment} AS segment, segment_is_manual, segmentation_profile, ${profile.quality} AS data_quality, panel, gaming::text AS gaming, linea, linea_sub,
@@ -56,13 +58,15 @@ export async function GET(req: NextRequest) {
       FROM contacts WHERE ${sql}
       ORDER BY created_at DESC, id LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `, [...params, limit, offset]),
-      contactRead<{ count: string }>(`SELECT COUNT(*) FROM contacts WHERE ${sql}`, params),
+      contactRead<{ count: string; unique_phones?: string }>(`SELECT COUNT(*)${subscriptionFiltered ? ", COUNT(DISTINCT regexp_replace(contacts.phone_number,'[^0-9]','','g')) AS unique_phones" : ''} FROM contacts WHERE ${sql}`, params),
     ])
     const resolvedMovements = movementHistory.size && movementMode !== 'period' ? movementHistory : undefined
     // Only the table requests sender labels; selections and VCF exports still
     // apply the sender filter without paying for supplementary display history.
     const senders = sp.get('sending_details')==='true' ? await readContactSenders(rows,user.user_id) : new Map()
-    const withSenders = rows.map(row=>({...row,...senders.get(row.id)}))
+    const subscriptions = subscriptionFiltered && !download ? await readContactSubscriptions(rows,user.user_id,sp) : null
+    const withSenders = rows.map(row=>({...row,...senders.get(row.id),...(subscriptions ? {subscriptions:subscriptions.get(row.id) || []} : {})}))
+    const subscriptionCount = subscriptionFiltered ? {unique_phones:Number(unique_phones || 0)} : {}
     // Interactive pages can render their exact audience before supplementary
     // history finishes. Exports and existing callers still get complete rows.
     if (!download && sp.get('history') === 'deferred') {
@@ -70,11 +74,11 @@ export async function GET(req: NextRequest) {
         const movement = resolvedMovements?.get(row.id)
         return movement ? { ...row, last_movement_date: movement.last_movement, days_since_last_movement: movement.days_inactive } : row
       })
-      return NextResponse.json({ contacts, total: Number(count), page, limit }, { headers: { 'Cache-Control': 'private, no-store' } })
+      return NextResponse.json({ contacts, total: Number(count), page, limit, ...subscriptionCount }, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     const history = new Map((await readContactHistory(rows, resolvedMovements)).map(row => [row.id, row]))
     const contacts = withSenders.map(row => ({ ...row, ...history.get(row.id) }))
-    return NextResponse.json({ contacts, total: Number(count), page, limit }, { headers: { 'Cache-Control': 'private, no-store' } })
+    return NextResponse.json({ contacts, total: Number(count), page, limit, ...subscriptionCount }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e) {
     if (e instanceof ContactReadUnavailableError) return NextResponse.json({ error: e.message }, { status: 503, headers: { 'Retry-After': '3' } })
     if (e instanceof ContactFilterError) return NextResponse.json({ error: e.message }, { status: 400 })

@@ -7,6 +7,7 @@ import { contactMovementQuery } from '@/lib/contact-movement-query'
 import { readInactivityRange } from '@/lib/contact-inactivity'
 import { contactScope, type VisibilityRole } from '@/lib/contact-visibility'
 import { contactSendingFilter } from './contact-sending-lines'
+import { contactSubscriptionFilter } from './contact-subscriptions'
 
 const ACTIVITY = new Set(['nuevo', 'frecuente', 'regular', 'ocasional', 'en_riesgo', 'inactivo', 'perdido'])
 const TENURE = new Set(['nuevo', 'reciente', 'establecido', 'veterano', 'leal'])
@@ -73,6 +74,8 @@ export function contactFilters(sp: URLSearchParams, user: {
   if (recent) where.push(`(contacts.segmentation_profile->>'deposits_${recent}d')::integer > 0`)
 
   try {
+    const subscription = contactSubscriptionFilter(sp, user.user_id, params)
+    if (subscription) where.push(subscription)
     const broadcast = contactBroadcastClause(sp, bind)
     if (broadcast) where.push(broadcast)
   } catch (error) { throw new ContactFilterError((error as Error).message) }
