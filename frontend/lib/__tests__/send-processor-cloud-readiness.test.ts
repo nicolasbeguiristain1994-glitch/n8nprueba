@@ -6,9 +6,15 @@ import {
   getEligibleLines, sendViaCloud, sendViaEvolution, type EligibleLine,
 } from '@/lib/campaign-distributor'
 import { ConversationWindowError, OptOutError } from '@/lib/cloud-api/errors'
+import { getCampaignAssignedLine, prepareCampaignRouting } from '@/lib/campaign-routing'
 import { sendOne, processInBackground, type CampaignRow, type RecipientRow } from '@/lib/send-processor'
 
 vi.mock('@/lib/db', () => ({ query: vi.fn() }))
+vi.mock('@/lib/campaign-routing', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/campaign-routing')>(),
+  prepareCampaignRouting: vi.fn(),
+  getCampaignAssignedLine: vi.fn(),
+}))
 vi.mock('@/lib/campaign-logger', () => ({ clog: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/contact-frequency/ContactFrequencyEngine', () => ({
   ContactFrequencyEngine: { atomicEvaluateAndRecord: vi.fn() },
@@ -55,6 +61,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(query).mockImplementation(async sql => successfulDatabase(sql))
   vi.mocked(getEligibleLines).mockResolvedValue([line])
+  vi.mocked(prepareCampaignRouting).mockResolvedValue(undefined)
+  vi.mocked(getCampaignAssignedLine).mockResolvedValue(line.id)
   vi.mocked(sendViaCloud).mockResolvedValue({ messageId: 'wamid.123' })
   vi.mocked(buildTemplatePayload).mockReturnValue(templateContent)
 })
@@ -142,9 +150,11 @@ describe('single-line Cloud campaign readiness', () => {
 
   it('pauses after a disabled line so the next loop cannot fail the restored recipient', async () => {
     let status = 'running'
+    let statusChecks = 0
     vi.mocked(sendViaCloud).mockRejectedValue(new CampaignLineUnavailableError())
     vi.mocked(query).mockImplementation(async sql => {
-      if (sql.includes('SELECT status FROM campaigns')) return [{ status }]
+      // A missing mock must fail assertions instead of feeding an endless loop.
+      if (sql.includes('SELECT status FROM campaigns')) return statusChecks++ === 0 ? [{ status }] : []
       if (sql.includes('FOR UPDATE SKIP LOCKED')) return [{ ...recipient, contact_id: null }]
       if (sql.includes('UPDATE campaigns SET status')) status = 'paused'
       if (sql.includes('COUNT(*) FILTER')) return [{ sent: '0', failed: '0', skipped: '0', pending: '1' }]
@@ -152,7 +162,8 @@ describe('single-line Cloud campaign readiness', () => {
     })
     await processInBackground(campaign, 'lock')
     expect(status).toBe('paused')
-    expect(getEligibleLines).toHaveBeenCalledTimes(1)
+    expect(prepareCampaignRouting).toHaveBeenCalledWith(campaign.id, [line.id])
+    expect(sendViaCloud).toHaveBeenCalledTimes(1)
     expect(statements().some(sql => sql.includes('UPDATE campaign_recipients') && sql.includes("SET status = 'failed'"))).toBe(false)
   })
 

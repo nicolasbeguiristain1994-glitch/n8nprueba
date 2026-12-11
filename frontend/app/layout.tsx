@@ -22,8 +22,8 @@ export const metadata: Metadata = {
  * bug donde capsize-font-metrics.json no se incluye en el paquete publicado.
  *
  * El componente es async para leer el nonce CSP inyectado por el middleware
- * vía el header x-nonce. El nonce se aplica al <style> inline para reflejar
- * la política Content-Security-Policy en modo enforcement (Fase 2).
+ * vía el header x-nonce. El nonce se aplica al <style> inline y al script de
+ * next-themes para respetar la política Content-Security-Policy.
  */
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get('x-nonce') ?? ''
@@ -41,6 +41,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       </head>
       <body className="h-full antialiased">
         <ThemeProvider
+          nonce={nonce}
           attribute="class"
           defaultTheme="system"
           enableSystem

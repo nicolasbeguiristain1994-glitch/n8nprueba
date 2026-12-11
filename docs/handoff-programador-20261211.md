@@ -106,17 +106,25 @@ instaladas. No se ejecutaron migraciones ni envíos reales.
 | Build de Next (`next build --webpack`) | Aprobado |
 | Tests raíz (Jest) | 549 aprobados, 2 omitidos, 0 fallidos (36 suites aprobadas) |
 | Tests `casino-exact-daily` | 38 aprobados, 4 omitidos, 0 fallidos |
-| Tests frontend (Vitest, 2 workers) | 1.648 aprobados, 257 omitidos, 3 fallidos; además un worker terminó inesperadamente |
+| Tests frontend (Vitest, 2 workers) | 1.673 aprobados, 257 omitidos, 0 fallidos; ejecución completa sin errores de workers |
 | Revisión de espacios de Git | Aprobada |
 
-Pendientes detectados en las pruebas de frontend:
+Correcciones verificadas después de la entrega inicial:
 
-1. `lib/__tests__/cloud-inbound-notification.test.ts`: una prueba intentó conectar
-   a PostgreSQL local (`localhost:5432`) y recibió `EPERM` en el entorno aislado.
-2. `lib/__tests__/csp-nonce.test.tsx`: dos expectativas sobre el nonce de
-   `ThemeProvider` y el script de `next-themes` no se cumplieron.
-3. Vitest informó `Worker exited unexpectedly`. El conjunto de pruebas no
-   quedó completamente aprobado y requiere revisión en el entorno del receptor.
+1. `app/layout.tsx` ahora pasa el nonce de cada request a `ThemeProvider`, para
+   que el script de `next-themes` respete la CSP. Las dos pruebas del nonce
+   conservan sus expectativas originales y pasan.
+2. `lib/__tests__/cloud-inbound-notification.test.ts` simula también el registro
+   de suscripciones. La prueba ya no intenta abrir una conexión PostgreSQL y
+   sigue comprobando que una escritura fallida no emita la notificación.
+3. `lib/__tests__/send-processor-cloud-readiness.test.ts` simula explícitamente
+   la preparación y consulta del remitente asignado. La ausencia de esos mocks
+   provocaba un bucle de reintentos que agotaba la memoria del worker. El doble
+   de consulta de estado es finito para que una regresión falle por aserción.
+
+Se reejecutaron las tres suites afectadas, la batería completa del frontend,
+TypeScript y el build después de estas correcciones. No se omitieron pruebas
+adicionales ni se aumentó el límite de memoria para obtener el resultado.
 
 Las pruebas SQL y contra producción habilitadas mediante flags explícitos
 permanecieron omitidas. La compilación correcta no valida esas integraciones.
