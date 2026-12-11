@@ -41,6 +41,18 @@
 
 const path = require('path')
 const fs   = require('fs')
+const { isCasinoSyncPaused, CASINO_SYNC_PAUSED_CODE, CASINO_SYNC_PAUSED_MESSAGE } = require('../src/casino-connectors/shared/maintenance')
+
+function pausedPlatformSummary(platform) {
+  return { platform, status: 'error', paused: true, errorCode: CASINO_SYNC_PAUSED_CODE,
+    txInserted: 0, lastTimestamp: null, error: CASINO_SYNC_PAUSED_MESSAGE }
+}
+
+function pausedPipelineResult(platformSummaries = null) {
+  return { ok: false, paused: true, errorCode: CASINO_SYNC_PAUSED_CODE, error: CASINO_SYNC_PAUSED_MESSAGE,
+    platformSummaries: platformSummaries ?? require('../src/config/platforms.config.json').platforms.map(({ name }) => pausedPlatformSummary(name)),
+    segmentacionError: null, prioridadesError: null }
+}
 
 function loadDotEnvOnce() {
   const envPath = path.resolve(__dirname, '..', '.env')
@@ -72,7 +84,8 @@ function log(msg) {
  * @param {object} deps injectable for tests
  * @returns {Promise<{platform: string, status: 'ok'|'error'|'skip', txInserted: number, lastTimestamp: string|null, error: string|null}[]>}
  */
-async function runAllPlatformSyncs({ pool, log: logger = console, createConnector, clock } = {}) {
+async function runAllPlatformSyncs({ pool, log: logger = console, createConnector, clock, env = process.env } = {}) {
+  if (isCasinoSyncPaused(env)) return pausedPipelineResult().platformSummaries
   const { runOrchestrator, recordPlatformFailure } = require('./lib/casino-sync-orchestrator')
   const { getConfigAgents }         = require('../src/casino-connectors/index')
   const { platforms }               = require('../src/config/platforms.config.json')
@@ -80,16 +93,19 @@ async function runAllPlatformSyncs({ pool, log: logger = console, createConnecto
   const summaries = []
 
   for (const { name: platform } of platforms) {
+    if (isCasinoSyncPaused(env)) { summaries.push(pausedPlatformSummary(platform)); continue }
     let agentes
     try {
       agentes = getConfigAgents(platform)
     } catch (err) {
       // getConfigAgents() throws BEFORE runOrchestrator() is ever called —
-      // still needs to be visible in casino_sync_runs, not just in this
+      // still needs to be visible in casino_sync_attempts, not just in this
       // summary object, or a config typo fails silently from the DB's POV.
       let sanitized = err.message
       try {
-        sanitized = await recordPlatformFailure(pool, platform, err, clock)
+        sanitized = env === process.env
+          ? await recordPlatformFailure(pool, platform, err, clock)
+          : await recordPlatformFailure(pool, platform, err, clock, { CASINO_SYNC_PAUSED: env.CASINO_SYNC_PAUSED })
       } catch (bookkeepingErr) {
         logger.error?.({ platform, err: bookkeepingErr.message }, 'Could not record config-resolution failure either')
       }
@@ -98,8 +114,10 @@ async function runAllPlatformSyncs({ pool, log: logger = console, createConnecto
     }
 
     try {
-      const result = await runOrchestrator({ platform, pool, agentes, auto: true, createConnector, clock, log: logger })
+      const result = await runOrchestrator({ platform, pool, agentes, auto: true, createConnector, clock, log: logger,
+        env: { CASINO_SYNC_PAUSED: env.CASINO_SYNC_PAUSED } })
 
+      if (result.paused) { summaries.push(pausedPlatformSummary(platform)); continue }
       if (result.skipped) {
         summaries.push({ platform, status: 'skip', txInserted: 0, lastTimestamp: null, error: null })
         continue
@@ -183,6 +201,8 @@ async function runRecomputePrioridades() {
  * affected the exit code — fixed here per fase 4 brief).
  */
 async function runPipeline(deps = {}) {
+  const env = deps.env ?? process.env
+  if (isCasinoSyncPaused(env)) return pausedPipelineResult()
   const {
     runSegmentacion:        segmentacionFn = runSegmentacion,
     runRecomputePrioridades: prioridadesFn = runRecomputePrioridades,
@@ -200,6 +220,7 @@ async function runPipeline(deps = {}) {
   for (const s of platformSummaries) {
     log(`  ${s.platform.padEnd(10)} ${s.status.toUpperCase().padEnd(6)} tx=${s.txInserted} last=${s.lastTimestamp ?? '-'}${s.error ? ` error="${s.error}"` : ''}`)
   }
+  if (isCasinoSyncPaused(env) || platformSummaries.some(summary => summary.paused)) return pausedPipelineResult(platformSummaries)
 
   let segmentacionError = null
   try {
@@ -212,6 +233,7 @@ async function runPipeline(deps = {}) {
   }
 
   let prioridadesError = null
+  if (isCasinoSyncPaused(env)) return { ...pausedPipelineResult(platformSummaries), segmentacionError }
   try {
     log('\nPaso 6: Recompute prioridades')
     const result = await prioridadesFn()
@@ -235,7 +257,14 @@ async function runPipeline(deps = {}) {
 }
 
 async function main() {
-  loadDotEnvOnce()
+  if (!isCasinoSyncPaused()) loadDotEnvOnce()
+  if (isCasinoSyncPaused()) {
+    const result = pausedPipelineResult()
+    log(CASINO_SYNC_PAUSED_MESSAGE)
+    if (process.argv.includes('--json')) process.stdout.write(`PIPELINE_RESULT_JSON:${JSON.stringify(result)}\n`)
+    process.exitCode = 1
+    return result
+  }
 
   if (!process.env.DATABASE_URL) {
     log('FATAL: DATABASE_URL is required')
@@ -273,4 +302,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { runPipeline, runAllPlatformSyncs }
+module.exports = { runPipeline, runAllPlatformSyncs, main }

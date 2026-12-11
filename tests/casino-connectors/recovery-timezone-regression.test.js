@@ -4,7 +4,7 @@ const { resolveIncrementalRange } = require('../../src/casino-connectors/shared/
 
 function poolWith({ last = null, runs }) {
   return { query: jest.fn(async (sql) => {
-    if (sql.includes('FROM casino_sync_runs')) return { rows: runs }
+    if (sql.includes('FROM casino_sync_attempts')) return { rows: runs }
     if (sql.includes('MAX(fecha_hora_utc)')) return { rows: [{ last }] }
     if (sql.includes('MAX(fecha)')) return { rows: [{ last_fecha: null }] }
     throw new Error(`Unexpected query: ${sql}`)
@@ -38,7 +38,7 @@ describe('recovery ranges across Argentina midnight', () => {
       started_at: '2026-09-21T12:00:00Z', finished_at: '2026-09-21T12:00:01Z',
     }
     const pool = { query: jest.fn(async (sql) => {
-      if (sql.includes('FROM casino_sync_runs')) {
+      if (sql.includes('FROM casino_sync_attempts')) {
         // A query limited to agente=$2 cannot see a platform-level failure.
         return { rows: /agente IS NULL/.test(sql) && !/range_desde IS NOT NULL/.test(sql) ? [failure] : [] }
       }
@@ -55,7 +55,7 @@ describe('recovery ranges across Argentina midnight', () => {
       started_at: `${day}T12:00:00Z`,
     }))
     const pool = { query: jest.fn(async (sql) => {
-      if (sql.includes('FROM casino_sync_runs')) {
+      if (sql.includes('FROM casino_sync_attempts')) {
         if (!/agente IS NULL/.test(sql)) return { rows: [] }
         return { rows: /DESC\s+LIMIT 1/i.test(sql) ? failures.slice(-1) : failures }
       }

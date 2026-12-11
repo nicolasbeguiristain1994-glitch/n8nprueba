@@ -27,6 +27,7 @@ import { LogOut, Sun, Moon, ChevronDown, User, Loader2 } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { useRouter } from 'next/navigation'
 import { useCurrentUser } from '@/lib/useCurrentUser'
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard'
 import { cn } from '@/lib/utils'
 import {
   Dialog,
@@ -169,8 +170,10 @@ export function UserMenu() {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const wrapperRef = useRef<HTMLDivElement>(null)
+  const closeDropdown = useCallback(() => setDropdownOpen(false), [])
+  useMenuKeyboard(dropdownOpen, wrapperRef, closeDropdown)
 
-  const { user } = useCurrentUser()
+  const { user, permissions } = useCurrentUser()
   const { resolvedTheme, setTheme } = useTheme()
   const router = useRouter()
 
@@ -289,11 +292,11 @@ export function UserMenu() {
 
             {/* Acciones principales */}
             <div className="py-1">
-              <MenuItem
+              {permissions.settings?.includes('read') && <MenuItem
                 onClick={handleProfileClick}
                 icon={User}
                 label="Mi perfil"
-              />
+              />}
               <MenuItem
                 onClick={handleThemeToggle}
                 icon={isDark ? Sun : Moon}

@@ -4,6 +4,7 @@ import { isValidSyncPlatform } from '@/lib/casino-agents'
 import { spawn } from 'child_process'
 import path from 'path'
 import fs from 'fs'
+import { isCasinoSyncPaused, CASINO_SYNC_PAUSED_CODE, CASINO_SYNC_PAUSED_MESSAGE } from '@/lib/casino-maintenance'
 
 /**
  * GET /api/admin/test-casino-sync?platform=zeus
@@ -26,6 +27,12 @@ import fs from 'fs'
 export async function GET(req: NextRequest) {
   const err = await checkPermission(req, 'lines', 'manage')
   if (err) return err
+
+  if (isCasinoSyncPaused()) {
+    return NextResponse.json({
+      ok: false, code: CASINO_SYNC_PAUSED_CODE, error: CASINO_SYNC_PAUSED_MESSAGE,
+    }, { status: 503 })
+  }
 
   const platform = req.nextUrl.searchParams.get('platform') || 'zeus'
   if (!isValidSyncPlatform(platform)) {

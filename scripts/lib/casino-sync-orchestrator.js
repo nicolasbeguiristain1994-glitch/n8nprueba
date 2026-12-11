@@ -28,13 +28,13 @@
  *      watermark in --auto mode, INSIDE the same try/catch as the sync call
  *      itself — a resolution failure for one agent must not abort the
  *      platform or leave that agent's attempt unrecorded) and run it,
- *      recording one casino_sync_runs row per attempt.
+ *      recording one casino_sync_attempts row per attempt.
  *   5. Always release the lock, even on error.
  *
  * Returns a summary: { platform, locked, ok, results: [{agente, status,
  * txInserted, error?, desde, hasta}], error? } — never throws for a normal
  * agent-level failure (that's what `results[].status === 'error'` is for).
- * It DOES throw for input validation errors and if `casino_sync_runs`
+ * It DOES throw for input validation errors and if `casino_sync_attempts`
  * itself is unusable (e.g. migration 128 not applied) — bookkeeping is a
  * hard requirement here, not best-effort; see `_insertRunRow`.
  */
@@ -44,6 +44,7 @@ const { acquirePlatformLock }                     = require('../../src/casino-co
 const { resolveIncrementalRange }                 = require('../../src/casino-connectors/shared/incrementalWindow')
 const { sanitizeErrorMessage }                    = require('../../src/casino-connectors/shared/sanitizeError')
 const { createLogger }                            = require('../../src/lib/logger')
+const { isCasinoSyncPaused, pausedSyncResult, CASINO_SYNC_PAUSED_MESSAGE } = require('../../src/casino-connectors/shared/maintenance')
 
 const DEFAULT_CHUNK_DAYS       = 30
 const DEFAULT_CONCURRENCY      = 1
@@ -63,6 +64,7 @@ const AGENT_POLITENESS_DELAY_MS = 400
  * @param {number} [opts.concurrency]
  * @param {import('pino').Logger} [opts.log]
  * @param {boolean} [opts.recordSkip]                        default true — see platformLock skip semantics
+ * @param {object} [opts.env]                               defaults to process.env; maintenance state
  */
 async function runOrchestrator(opts) {
   const {
@@ -78,7 +80,13 @@ async function runOrchestrator(opts) {
     concurrency     = DEFAULT_CONCURRENCY,
     log             = createLogger({ component: 'casino-sync-orchestrator', platform }),
     recordSkip      = true,
+    env             = process.env,
   } = opts
+
+  if (isCasinoSyncPaused(env)) {
+    log.warn({ platform, errorCode: 'CASINO_SYNC_PAUSED' }, CASINO_SYNC_PAUSED_MESSAGE)
+    return pausedSyncResult(platform)
+  }
 
   _validateInputs({ platform, agentes, auto, desde, chunkDays, concurrency })
 
@@ -98,7 +106,7 @@ async function runOrchestrator(opts) {
   try {
     const abandoned = await _markAbandonedRunningAsFailed(pool, platform, clock())
     if (abandoned > 0) {
-      log.warn({ platform, count: abandoned }, 'Marked abandoned "running" casino_sync_runs rows as failed (crash recovery on lock re-acquisition)')
+      log.warn({ platform, count: abandoned }, 'Marked abandoned "running" casino_sync_attempts rows as failed (crash recovery on lock re-acquisition)')
     }
 
     const parentRunId = await _insertRunRow(pool, { platform, agente: null, desde: null, hasta: null, startedAt: clock() })
@@ -269,13 +277,13 @@ function _buildInstantChunks(desde, hasta, chunkDays) {
  * Wires GanamosConnector.checkStaleSync() (plan Fase 3 — warn when an
  * agent's last successful sync is older than 7 days, since only ~60 days of
  * detail are retained upstream) to the real "last successful sync" signal:
- * `casino_sync_runs.finished_at` of that agent's most recent `status='ok'`
+ * `casino_sync_attempts.finished_at` of that agent's most recent `status='ok'`
  * row. Never throws — a lookup failure here must not block the actual sync.
  */
 async function _checkGanamosStaleSync(pool, connector, agente, clock, log) {
   try {
     const { rows } = await pool.query(
-      `SELECT finished_at FROM casino_sync_runs
+      `SELECT finished_at FROM casino_sync_attempts
        WHERE platform = 'ganamos' AND agente = $1 AND status = 'ok'
        ORDER BY finished_at DESC LIMIT 1`,
       [agente],
@@ -295,7 +303,7 @@ async function _checkGanamosStaleSync(pool, connector, agente, clock, log) {
  * never actually landed, which is exactly the kind of silent gap this fase
  * exists to close. Other agents are unaffected (`agentes` is filtered per
  * chunk, not shared state that halts the whole loop). The failed chunk's
- * range is still recorded in `casino_sync_runs` (via
+ * range is still recorded in `casino_sync_attempts` (via
  * `_runAgentWithBookkeeping`) before this agent is dropped, so a LATER
  * `--auto` run's `resolveIncrementalRange()` can recover it — see
  * `src/casino-connectors/shared/incrementalWindow.js`'s
@@ -335,7 +343,7 @@ async function _runExplicitRangeAgents({ pool, connector, platform, agentes, des
 }
 
 /**
- * Runs one agent for one window and records the attempt in casino_sync_runs
+ * Runs one agent for one window and records the attempt in casino_sync_attempts
  * (running -> ok/failed). `getRange()` is called and awaited INSIDE this
  * function's own try/catch — a range-resolution failure for one agent
  * (e.g. a bad MAX(fecha_hora_utc) query) is recorded exactly like a sync
@@ -343,7 +351,7 @@ async function _runExplicitRangeAgents({ pool, connector, platform, agentes, des
  * (unlike the earlier version, where `resolveIncrementalRange()` was called
  * outside any per-agent try/catch in the caller).
  *
- * A `casino_sync_runs`-level failure (e.g. the table doesn't exist because
+ * A `casino_sync_attempts`-level failure (e.g. the table doesn't exist because
  * migration 128 hasn't been applied) is NOT caught here — it propagates out
  * so the caller treats it as a hard stop, not a per-agent sync failure
  * indistinguishable from a real one.
@@ -408,11 +416,11 @@ function _validateInputs({ platform, agentes, auto, desde, chunkDays, concurrenc
   }
 }
 
-// ── casino_sync_runs bookkeeping ────────────────────────────────────────────
+// ── casino_sync_attempts bookkeeping ────────────────────────────────────────────
 
 const MISSING_TABLE_HINT =
-  'casino_sync_runs no existe — el dueño de la base debe aplicar ' +
-  'db/migrations/128_casino_sync_runs.sql antes de usar el orquestador de fase 4.'
+  'casino_sync_attempts no existe — el dueño de la base debe aplicar ' +
+  'db/migrations/128_casino_sync_attempts.sql antes de usar el orquestador de fase 4.'
 
 class MissingTableError extends Error {}
 
@@ -424,7 +432,7 @@ function _wrapMissingTable(err) {
 async function _insertRunRow(pool, { platform, agente, desde, hasta, startedAt }) {
   try {
     const { rows } = await pool.query(
-      `INSERT INTO casino_sync_runs (platform, agente, started_at, status, range_desde, range_hasta)
+      `INSERT INTO casino_sync_attempts (platform, agente, started_at, status, range_desde, range_hasta)
        VALUES ($1, $2, $3, 'running', $4, $5)
        RETURNING id`,
       [platform, agente, startedAt, desde, hasta],
@@ -438,7 +446,7 @@ async function _insertRunRow(pool, { platform, agente, desde, hasta, startedAt }
 async function _finishRunRow(pool, id, { status, txInserted = null, error = null, finishedAt }) {
   try {
     await pool.query(
-      `UPDATE casino_sync_runs SET status = $2, finished_at = $3, tx_inserted = $4, error = $5 WHERE id = $1`,
+      `UPDATE casino_sync_attempts SET status = $2, finished_at = $3, tx_inserted = $4, error = $5 WHERE id = $1`,
       [id, status, finishedAt, txInserted, error],
     )
   } catch (err) {
@@ -449,7 +457,7 @@ async function _finishRunRow(pool, id, { status, txInserted = null, error = null
 async function _insertSkippedRun(pool, platform) {
   try {
     await pool.query(
-      `INSERT INTO casino_sync_runs (platform, agente, started_at, finished_at, status)
+      `INSERT INTO casino_sync_attempts (platform, agente, started_at, finished_at, status)
        VALUES ($1, NULL, now(), now(), 'skipped')`,
       [platform],
     )
@@ -471,7 +479,7 @@ async function _insertSkippedRun(pool, platform) {
 async function _markAbandonedRunningAsFailed(pool, platform, now) {
   try {
     const { rowCount } = await pool.query(
-      `UPDATE casino_sync_runs
+      `UPDATE casino_sync_attempts
        SET status = 'failed', finished_at = $2,
            error = 'abandoned — no clean shutdown (previous process crash, detected on lock re-acquisition)'
        WHERE platform = $1 AND status = 'running'`,
@@ -541,14 +549,15 @@ function _makeLimiter(concurrency) {
 /**
  * Records a platform-level failure that happened BEFORE `runOrchestrator()`
  * could even be called (e.g. `getConfigAgents()` throwing on a malformed
- * `platforms.config.json` entry) — so it still shows up in casino_sync_runs
+ * `platforms.config.json` entry) — so it still shows up in casino_sync_attempts
  * instead of only living in a summary object nobody persists. No lock is
  * taken: nothing here could race against a real sync attempt for anything
  * it would corrupt (it's a single insert+update, not a data mutation), and
  * requiring the lock would only risk this failure going unrecorded if the
  * lock itself is what's unavailable.
  */
-async function recordPlatformFailure(pool, platform, error, clock = () => new Date()) {
+async function recordPlatformFailure(pool, platform, error, clock = () => new Date(), env = process.env) {
+  if (isCasinoSyncPaused(env)) return CASINO_SYNC_PAUSED_MESSAGE
   const sanitized = sanitizeErrorMessage(error)
   const id = await _insertRunRow(pool, { platform, agente: null, desde: null, hasta: null, startedAt: clock() })
   await _finishRunRow(pool, id, { status: 'failed', error: sanitized, finishedAt: clock() })

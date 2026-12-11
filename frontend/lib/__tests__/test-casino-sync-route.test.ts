@@ -12,7 +12,7 @@
  *   - the child is spawned via process.execPath, not a bare "node"
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { EventEmitter } from 'events'
 import { Readable } from 'stream'
@@ -42,8 +42,26 @@ function req(url: string) {
 
 describe('GET /api/admin/test-casino-sync', () => {
   beforeEach(() => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', '')
     vi.mocked(permissions.checkPermission).mockResolvedValue(undefined as never)
     spawnMock.mockReset()
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('returns maintenance without starting a diagnostic sync', async () => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', 'true')
+    const res = await GET(req('http://x/api/admin/test-casino-sync'))
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'CASINO_SYNC_PAUSED' })
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('requires permission even while paused', async () => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', 'true')
+    vi.mocked(permissions.checkPermission).mockResolvedValue(new Response(null, { status: 403 }) as never)
+    const res = await GET(req('http://x/api/admin/test-casino-sync'))
+    expect(res.status).toBe(403)
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 
   it('rejects an invalid platform with 400, never spawning a process', async () => {

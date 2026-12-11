@@ -17,7 +17,7 @@ function makePool({ lastTxByKey = {}, lastFechaByAgente = {}, syncRunsByKey = {}
         const [agente] = params
         return { rows: [{ last_fecha: lastFechaByAgente[agente] ?? null }] }
       }
-      if (sql.includes('FROM casino_sync_runs')) {
+      if (sql.includes('FROM casino_sync_attempts')) {
         const [platform, agente] = params
         return { rows: syncRunsByKey[`${platform}:${agente}`] ?? [] }
       }
@@ -145,7 +145,7 @@ describe('resolveIncrementalRange (D4/H7, per-agent watermark)', () => {
   // insertTransactions() commits before recomputePlayers() runs (two separate
   // DB calls inside BaseCasinoConnector.syncAgent()) — if recompute fails, a
   // MAX-based watermark alone advances past the failed range and the next
-  // --auto run never revisits it. casino_sync_runs' own range_desde/range_hasta
+  // --auto run never revisits it. casino_sync_attempts' own range_desde/range_hasta
   // history is the checkpoint that closes this gap.
   describe('recovery from an unresolved failed run (non-ganamos)', () => {
     it('widens desde back to an unresolved failed run\'s range_desde, even though MAX(fecha_hora_utc) has already advanced past it', async () => {
@@ -286,7 +286,7 @@ describe('resolveIncrementalRange (D4/H7, per-agent watermark)', () => {
         if (sql.includes('agente IS NULL')) {
           return { rows: ['2026-09-19', '2026-09-20', '2026-09-21'].map((day) => ({ started_at: `${day}T12:00:00Z` })) }
         }
-        if (sql.includes('FROM casino_sync_runs')) return { rows: [] }
+        if (sql.includes('FROM casino_sync_attempts')) return { rows: [] }
         throw new Error(`unexpected query: ${sql}`)
       })
       const { desde } = await resolveIncrementalRange(pool, 'ganamos', 'adminroyal', { now: new Date('2026-09-22T12:00:00.000Z') })

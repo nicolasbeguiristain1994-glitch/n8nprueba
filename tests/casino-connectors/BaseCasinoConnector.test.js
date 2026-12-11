@@ -674,7 +674,7 @@ describe('BaseCasinoConnector', () => {
     // two SEPARATE DB calls (the first commits its own transaction before the
     // second even starts) — if recompute fails, the caller (the orchestrator)
     // needs to know transactions genuinely landed so it can persist that on
-    // the failed casino_sync_runs row, and so incrementalWindow's recovery
+    // the failed casino_sync_attempts row, and so incrementalWindow's recovery
     // checkpoint can widen desde back to this exact range on the next run
     // instead of skipping past it via a MAX(fecha_hora_utc) watermark that
     // already moved forward.

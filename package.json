@@ -30,6 +30,10 @@
     "coverageReporters": [
       "text",
       "text-summary"
+    ],
+    "modulePathIgnorePatterns": [
+      "<rootDir>/frontend/.next/",
+      "<rootDir>/.local-tools/"
     ]
   }
 }

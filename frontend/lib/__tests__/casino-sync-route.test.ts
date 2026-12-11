@@ -19,7 +19,7 @@
  *   - pending fix: a config/credential failure (503) or a spawn failure (500)
  *     — cases where the child process never gets to run and so can never
  *     write its own row — must leave a 'failed' platform-level row (agente
- *     NULL) in casino_sync_runs, with a safe hint/message (env var NAMES,
+ *     NULL) in casino_sync_attempts, with a safe hint/message (env var NAMES,
  *     never values). Auth/input rejections (403/400) must NOT write anything
  *     — those aren't real sync failures.
  *   - an `agentes` override is validated against getAgentsForPlatform(platform)
@@ -70,6 +70,7 @@ const ENV_KEYS = [
 
 describe('POST /api/dashboard/casino/sync', () => {
   beforeEach(() => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', '')
     vi.mocked(permissions.checkPermission).mockResolvedValue(undefined as never)
     vi.mocked(auth.getSessionFromRequest).mockReturnValue({ role: 'admin' } as never)
     spawnMock.mockReset()
@@ -81,7 +82,29 @@ describe('POST /api/dashboard/casino/sync', () => {
     process.env.ZEUS_PLAYER_TOKEN = 'token'
   })
   afterEach(() => {
+    vi.unstubAllEnvs()
     for (const k of ENV_KEYS) delete process.env[k]
+  })
+
+  it.each(['1', ' TRUE ', 'off'])('blocks maintenance (%s) before any sync recording or spawn', async (value) => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', value)
+    delete process.env.DATABASE_URL
+    delete process.env.ZEUS_API_KEY
+    delete process.env.ZEUS_PLAYER_TOKEN
+    const res = await POST(req('http://x/api/dashboard/casino/sync'))
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'CASINO_SYNC_PAUSED' })
+    expect(queryMock).not.toHaveBeenCalled()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('still requires an administrator while maintenance is active', async () => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', 'true')
+    vi.mocked(auth.getSessionFromRequest).mockReturnValue({ role: 'operator' } as never)
+    const res = await POST(req('http://x/api/dashboard/casino/sync'))
+    expect(res.status).toBe(403)
+    expect(queryMock).not.toHaveBeenCalled()
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 
   it('rejects a missing database configuration and records the failure when possible', async () => {
@@ -192,7 +215,7 @@ describe('POST /api/dashboard/casino/sync', () => {
     expect(res.status).toBe(500)
   })
 
-  it('rejects an agent from a different platform with 400, before ever calling spawn or writing to casino_sync_runs', async () => {
+  it('rejects an agent from a different platform with 400, before ever calling spawn or writing to casino_sync_attempts', async () => {
     // 'btcuno' only exists under bet30 — using it against zeus must be rejected.
     const res = await POST(req('http://x/api/dashboard/casino/sync?platform=zeus&agentes=betcoin,btcuno'))
     expect(res.status).toBe(400)
@@ -207,7 +230,7 @@ describe('POST /api/dashboard/casino/sync', () => {
     expect(res.status).toBe(202)
   })
 
-  it('a missing-credentials 503 records a failed platform-level run in casino_sync_runs with a safe hint (no secret values)', async () => {
+  it('a missing-credentials 503 records a failed platform-level run in casino_sync_attempts with a safe hint (no secret values)', async () => {
     delete process.env.ZEUS_API_KEY
     delete process.env.ZEUS_PLAYER_TOKEN
     const res = await POST(req('http://x/api/dashboard/casino/sync?platform=zeus'))
@@ -215,7 +238,7 @@ describe('POST /api/dashboard/casino/sync', () => {
 
     expect(queryMock).toHaveBeenCalledTimes(1)
     const [sql, params] = queryMock.mock.calls[0]
-    expect(sql).toContain('INSERT INTO casino_sync_runs')
+    expect(sql).toContain('INSERT INTO casino_sync_attempts')
     expect(sql).toContain("'failed'")
     expect(params[0]).toBe('zeus')
     // the recorded error is the credential hint (env var NAMES), never a value
@@ -223,20 +246,20 @@ describe('POST /api/dashboard/casino/sync', () => {
     expect(params[3]).not.toContain('key')
   })
 
-  it('an invalid platform (400) never writes to casino_sync_runs — not a real sync failure', async () => {
+  it('an invalid platform (400) never writes to casino_sync_attempts — not a real sync failure', async () => {
     const res = await POST(req('http://x/api/dashboard/casino/sync?platform=nope'))
     expect(res.status).toBe(400)
     expect(queryMock).not.toHaveBeenCalled()
   })
 
-  it('a forbidden non-admin request (403) never writes to casino_sync_runs', async () => {
+  it('a forbidden non-admin request (403) never writes to casino_sync_attempts', async () => {
     vi.mocked(auth.getSessionFromRequest).mockReturnValue({ role: 'operator' } as never)
     const res = await POST(req('http://x/api/dashboard/casino/sync?platform=zeus'))
     expect(res.status).toBe(403)
     expect(queryMock).not.toHaveBeenCalled()
   })
 
-  it('an invalid desde/hasta (400) never writes to casino_sync_runs', async () => {
+  it('an invalid desde/hasta (400) never writes to casino_sync_attempts', async () => {
     const res = await POST(req('http://x/api/dashboard/casino/sync?platform=zeus&desde=not-a-date'))
     expect(res.status).toBe(400)
     expect(queryMock).not.toHaveBeenCalled()
@@ -249,12 +272,12 @@ describe('POST /api/dashboard/casino/sync', () => {
 
     expect(queryMock).toHaveBeenCalledTimes(1)
     const [sql, params] = queryMock.mock.calls[0]
-    expect(sql).toContain('INSERT INTO casino_sync_runs')
+    expect(sql).toContain('INSERT INTO casino_sync_attempts')
     expect(params[0]).toBe('zeus')
     expect(params[3]).toContain('ENOENT')
   })
 
-  it('if casino_sync_runs itself is unreachable, the original 503 is still returned — no fake success is invented', async () => {
+  it('if casino_sync_attempts itself is unreachable, the original 503 is still returned — no fake success is invented', async () => {
     delete process.env.ZEUS_API_KEY
     delete process.env.ZEUS_PLAYER_TOKEN
     queryMock.mockRejectedValueOnce(new Error('connection refused'))

@@ -2,7 +2,7 @@
 
 const { runOrchestrator, MISSING_TABLE_HINT } = require('../../scripts/lib/casino-sync-orchestrator')
 
-// ── Fake pool: casino_sync_runs bookkeeping + advisory lock, in memory ────────
+// ── Fake pool: casino_sync_attempts bookkeeping + advisory lock, in memory ────────
 
 function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
   const runs = []
@@ -16,7 +16,11 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
   // client a given lock attempt actually used.
   function makeClient() {
     const client = {
-      query: jest.fn(async (sql) => {
+      query: jest.fn(async (sql, params = []) => {
+        // Production-key contention has dedicated session-model tests. This
+        // fixture models the original local key; the second key is available.
+        if (params.length === 2 && sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] }
+        if (params.length === 2 && sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] }
         if (sql.includes('pg_try_advisory_lock')) {
           if (locked || !lockAvailable) return { rows: [{ locked: false }] }
           locked = true
@@ -26,7 +30,7 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
         if (sql.includes('pg_advisory_unlock')) {
           locked = false
           client.holdsLock = false
-          return { rows: [{}] }
+          return { rows: [{ unlocked: true }] }
         }
         throw new Error(`fake client: unexpected query: ${sql}`)
       }),
@@ -41,9 +45,9 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
     if (sql.includes('MAX(fecha_hora_utc)')) {
       return { rows: [{ last: null }] } // bootstrap by default; override via pool.query mock in specific tests if needed
     }
-    if (sql.startsWith('INSERT INTO casino_sync_runs')) {
+    if (sql.startsWith('INSERT INTO casino_sync_attempts')) {
       if (!hasSyncRunsTable) {
-        const err = new Error('relation "casino_sync_runs" does not exist')
+        const err = new Error('relation "casino_sync_attempts" does not exist')
         err.code = '42P01'
         throw err
       }
@@ -52,10 +56,10 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
       runs.push(row)
       return { rows: [{ id: row.id }] }
     }
-    if (sql.startsWith('UPDATE casino_sync_runs') && sql.includes("status = 'running'")) {
+    if (sql.startsWith('UPDATE casino_sync_attempts') && sql.includes("status = 'running'")) {
       // abandoned-run cleanup on lock re-acquisition
       if (!hasSyncRunsTable) {
-        const err = new Error('relation "casino_sync_runs" does not exist')
+        const err = new Error('relation "casino_sync_attempts" does not exist')
         err.code = '42P01'
         throw err
       }
@@ -69,20 +73,20 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
       }
       return { rowCount: count }
     }
-    if (sql.startsWith('UPDATE casino_sync_runs')) {
+    if (sql.startsWith('UPDATE casino_sync_attempts')) {
       const [id, status, finishedAt, txInserted, error] = params
       const row = runs.find((r) => r.id === id)
       Object.assign(row, { status, finished_at: finishedAt, tx_inserted: txInserted, error })
       return { rowCount: 1 }
     }
-    if (sql.includes('SELECT finished_at FROM casino_sync_runs')) {
+    if (sql.includes('SELECT finished_at FROM casino_sync_attempts')) {
       const [agente] = params
       const match = runs
         .filter((r) => r.platform === 'ganamos' && r.agente === agente && r.status === 'ok')
         .sort((a, b) => (b.finished_at > a.finished_at ? 1 : -1))[0]
       return { rows: match ? [{ finished_at: match.finished_at }] : [] }
     }
-    if (sql.includes('FROM casino_sync_runs') && sql.includes('agente IS NULL') && sql.includes("status = 'failed'")) {
+    if (sql.includes('FROM casino_sync_attempts') && sql.includes('agente IS NULL') && sql.includes("status = 'failed'")) {
       // incrementalWindow's Ganamos-only platform-level-failure lookup —
       // agente=NULL rows (a connector construction/authenticate() failure
       // before any agent-level attempt was ever recorded).
@@ -93,7 +97,7 @@ function makeFakePool({ lockAvailable = true, hasSyncRunsTable = true } = {}) {
         .map((r) => ({ started_at: r.started_at }))
       return { rows: matched }
     }
-    if (sql.includes('FROM casino_sync_runs') && sql.includes('status IN')) {
+    if (sql.includes('FROM casino_sync_attempts') && sql.includes('status IN')) {
       // incrementalWindow's recovery-checkpoint lookup — derived from the
       // same in-memory `runs` bookkeeping the rest of this fake pool
       // maintains, so a test that drives a real failed/ok run through
@@ -244,7 +248,7 @@ describe('runOrchestrator', () => {
     expect(second.locked).toBe(true) // lock was released after the first run, so this one acquired it
   })
 
-  it('throws a clear, actionable error when casino_sync_runs does not exist (migration 128 not applied) — never a silent no-op', async () => {
+  it('throws a clear, actionable error when casino_sync_attempts does not exist (migration 128 not applied) — never a silent no-op', async () => {
     const { pool } = makeFakePool({ hasSyncRunsTable: false })
     const connector = fakeConnector({ agents: { a: { insertedTxCount: 1 } } })
 
@@ -334,7 +338,7 @@ describe('runOrchestrator', () => {
     expect(ghost.error).toMatch(/abandoned/)
   })
 
-  it('wires GanamosConnector.checkStaleSync() to the last successful casino_sync_runs.finished_at for that agent', async () => {
+  it('wires GanamosConnector.checkStaleSync() to the last successful casino_sync_attempts.finished_at for that agent', async () => {
     const { pool, runs } = makeFakePool()
     runs.push({ id: 1, platform: 'ganamos', agente: 'adminroyal', status: 'ok', finished_at: new Date('2026-09-01T00:00:00Z') })
 
@@ -437,7 +441,7 @@ describe('runOrchestrator', () => {
     expect(runs.filter((r) => r.agente === 'a')).toHaveLength(3)
   })
 
-  it('a later --auto run recovers an earlier failed chunk\'s range via casino_sync_runs, instead of skipping past it', async () => {
+  it('a later --auto run recovers an earlier failed chunk\'s range via casino_sync_attempts, instead of skipping past it', async () => {
     const { pool, runs } = makeFakePool()
 
     // First call: an explicit historical chunk fails for this agent.

@@ -7,22 +7,20 @@ const { recordId, amount: validateAmount } = require('../../casino-import/excel'
 const PAGE_COUNT           = 500 // confirmed OK against the panel (10x Argenbet's limit=50)
 const DEFAULT_MAX_PAGES    = 200 // per-day guard — docs/ganamos-export-consola.js uses the same cap
 const STALE_SYNC_DAYS      = 7   // plan: warn when an agent's last successful sync is older than this
+const APPLICATION_RETRIES  = 2   // transient status -3 observed with an otherwise valid session
 
 /**
- * Ganamos operates exactly 6 confirmed agents (plan "Universo de agentes",
- * 2026-09-08). The tree has more nodes (adminfara, admstock, admolimpus,
- * admmega, royalautos, admolympus, generalfranqui, general24/7, royalgana)
- * that are NOT operational — hardcoded here on purpose, same reasoning as
- * ArgenBetConnector.ALLOWED_AGENT_IDS: accepting an arbitrary agentIds map
- * from platforms.config.json would silently let a future edit sync accounts
- * that were never vetted. `config.agentIds`, if present, must match exactly.
+ * Six operational accounts. Owner correction, 2026-09-22: adminfara
+ * (24050926, matching the historical Excel) replaces the mistaken
+ * amdfarabet account (24050612). They are distinct account identities.
+ * Config must match this vetted list; never remap stored transactions.
  */
 const ALLOWED_AGENT_IDS = Object.freeze({
   adminbtc:     '23851783', // -> betcoin
   adminzeus:    '23851856', // -> ofizeus
   adminroyal:   '24044323', // -> royal
   admbigwin:    '24045611', // -> bigwin
-  amdfarabet:   '24050612', // -> farabet (note: "amd", not adminfara — a different, non-operational account)
+  adminfara:    '24050926', // -> farabet; confirmed historical account
   adminimperio: '34139043', // -> imperio
 })
 
@@ -101,6 +99,7 @@ class GanamosConnector extends BaseCasinoConnector {
      * (which comma-joins them the same corrupting way).
      */
     this.agentCookieJars = new Map()
+    this.agentSessionLogins = new Map() // covers login AND identity verification
   }
 
   _resolveMaxPages(configured) {
@@ -162,7 +161,7 @@ class GanamosConnector extends BaseCasinoConnector {
     const key            = agentUsername.toUpperCase()
     const sessionCookie   = process.env[`GANAMOS_${key}_SESSION_COOKIE`]?.trim()
     const user            = process.env[`GANAMOS_${key}_USER`]?.trim()
-    const password         = process.env[`GANAMOS_${key}_PASSWORD`]?.trim()
+    const password         = process.env[`GANAMOS_${key}_PASSWORD`]
     return {
       sessionCookie: sessionCookie || null,
       user:          user || null,
@@ -175,24 +174,38 @@ class GanamosConnector extends BaseCasinoConnector {
    * Establishes (or refreshes) the session for exactly one agent — never
    * touches any other agent's entry in `this.agentCookieJars`.
    *
-   * TODO(ganamos-login): the real login endpoint is NOT captured yet (plan
-   * Fase 0 punto 5 / Fase 3). Per the coordinator's brief, do not invent it —
-   * the owner still owes: loginUrl, HTTP method, request body shape, and how
-   * the session cookie comes back (Set-Cookie header? body field?). Until
-   * then this supports:
+   * The real login endpoint is now captured (`GanamosLoginAdapter`, built
+   * from public bundle evidence and live-validated for login + `/api/user/check`
+   * on 4 of 6 agents on 2026-09-22 — see
+   * docs/runbooks/casino-login-contract-evidence.md); `src/casino-connectors/index.js`
+   * wires it by default for every agent (login is per-agent here, unlike
+   * ArgenBet's connector-wide token, so unlike ArgenBet's adapter this one is
+   * always wired regardless of which env vars are set). This method still
+   * supports:
    *   (a) GANAMOS_<AGENTE>_SESSION_COOKIE — a static cookie captured by hand
    *       from an already-logged-in browser tab, for local development only
    *       (documented in .env.example and the runbook, never a real value in
-   *       either), and
+   *       either) — takes precedence over the wired adapter, and
    *   (b) an INJECTED `loginAdapter` (constructor 3rd arg) for callers who
-   *       already have a working login implementation elsewhere. This is how
-   *       Fase 4 (or the account owner) plugs in the real thing later without
-   *       touching this file again.
+   *       want to bypass the default wiring (e.g. tests using a fake adapter,
+   *       or a future replacement implementation) without touching this file.
    * Credentials, cookies, and login response bodies are never logged —
    * `this.log.*` calls in this method only ever reference field NAMES
    * (agent, env var names), never their values.
    */
   async _loginAgent(agentUsername) {
+    const pending = this.agentSessionLogins.get(agentUsername)
+    if (pending) return pending
+    const attempt = this._establishAgentSession(agentUsername)
+    this.agentSessionLogins.set(agentUsername, attempt)
+    try {
+      return await attempt
+    } finally {
+      if (this.agentSessionLogins.get(agentUsername) === attempt) this.agentSessionLogins.delete(agentUsername)
+    }
+  }
+
+  async _establishAgentSession(agentUsername) {
     const { sessionCookie, user, password } = this._resolveAgentCredentialSource(agentUsername)
 
     if (sessionCookie) {
@@ -200,7 +213,7 @@ class GanamosConnector extends BaseCasinoConnector {
       // would send), not a `Set-Cookie` response — parsed into the jar the
       // same way so later `Set-Cookie` rotations merge into it by name
       // instead of clobbering it.
-      this._setJarFromCookieHeader(agentUsername, sessionCookie)
+      await this._verifyAgentSession(agentUsername, sessionCookie)
       this.log.info({ agent: agentUsername }, 'Ganamos: using static GANAMOS_<AGENTE>_SESSION_COOKIE (dev only, not a real login)')
       return
     }
@@ -213,10 +226,12 @@ class GanamosConnector extends BaseCasinoConnector {
     }
 
     if (!this.loginAdapter) {
+      // Only reachable when this connector was constructed directly with a
+      // `null` loginAdapter (e.g. tests) — the default factory wiring in
+      // src/casino-connectors/index.js always injects a real GanamosLoginAdapter.
       throw new Error(
-        `Ganamos: agent "${agentUsername}" has credentials configured but no login endpoint is implemented yet ` +
-        '(the real login contract is not captured — see the TODO on _loginAgent). Inject a loginAdapter, or set ' +
-        `GANAMOS_${agentUsername.toUpperCase()}_SESSION_COOKIE for local testing.`
+        `Ganamos: agent "${agentUsername}" has credentials configured but no login adapter is wired ` +
+        `on this connector instance. Inject a loginAdapter, or set GANAMOS_${agentUsername.toUpperCase()}_SESSION_COOKIE for local testing.`
       )
     }
 
@@ -240,8 +255,56 @@ class GanamosConnector extends BaseCasinoConnector {
     if (!cookie) {
       throw new Error(`Ganamos: loginAdapter.login() for agent "${agentUsername}" resolved without a cookie`)
     }
-    this._setJarFromCookieHeader(agentUsername, cookie)
+    await this._verifyAgentSession(agentUsername, cookie)
     this.log.info({ agent: agentUsername }, 'Ganamos: session established via injected login adapter')
+  }
+
+  /**
+   * A successful login is not proof of the account behind its cookie. Verify
+   * the configured ID AND exact username before publishing a candidate jar.
+   * This also protects static cookies and injected adapters. Errors are terminal
+   * to Base._fetchWithRetry: never retry a data request after identity failed.
+   */
+  async _verifyAgentSession(agentUsername, candidateCookie = this._cookieHeader(agentUsername)) {
+    try {
+      if (!this.agentIds[agentUsername] || typeof candidateCookie !== 'string' || !candidateCookie) throw new Error('missing candidate session')
+      const origin = new URL(this.baseUrl).origin
+      const res = await fetch(`${this.baseUrl.replace(/\/+$/, '')}/api/user/check`, {
+        headers: { Cookie: candidateCookie, Accept: 'application/json', Origin: origin, Referer: `${origin}/` },
+        redirect: 'error', signal: AbortSignal.timeout(15_000),
+      })
+      if (res.status !== 200) throw new Error('check HTTP failure')
+      const body = await res.json()
+      const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+      if (!isObject(body) || body.status !== 0) throw new Error('check API failure')
+      const containers = [body.result, body.data?.result, body.data].filter(isObject)
+      const profiles = containers.flatMap(value => [value, value.user]).filter(isObject)
+        .filter(value => Object.hasOwn(value, 'id') || Object.hasOwn(value, 'username'))
+      if (!profiles.length || profiles.some(profile =>
+        (typeof profile.id !== 'string' && typeof profile.id !== 'number') ||
+        (typeof profile.id === 'number' && !Number.isSafeInteger(profile.id)) ||
+        String(profile.id) !== this.agentIds[agentUsername] || profile.username !== agentUsername
+      )) throw new Error('check identity mismatch or missing')
+
+      // Stage locally: another caller cannot see a jar until /check succeeded.
+      const jar = new Map()
+      for (const pair of candidateCookie.split(';')) {
+        const equals = pair.indexOf('=')
+        if (equals > 0 && pair.slice(0, equals).trim()) jar.set(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim())
+      }
+      const cookies = typeof res.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : []
+      for (const line of cookies) {
+        const parsed = parseSetCookie(line)
+        if (!parsed) continue
+        if (parsed.expired) jar.delete(parsed.name)
+        else jar.set(parsed.name, parsed.value)
+      }
+      if (!jar.size) throw new Error('check removed session')
+      this.agentCookieJars.set(agentUsername, jar)
+    } catch {
+      this.agentCookieJars.delete(agentUsername)
+      throw Object.assign(new Error(`Ganamos: session identity verification failed for agent "${agentUsername}"`), { nonRetriable: true })
+    }
   }
 
   // ── Cookie jar (per agent) ───────────────────────────────────────────────
@@ -301,7 +364,9 @@ class GanamosConnector extends BaseCasinoConnector {
       )
     }
 
-    if (!this._hasSession(agentUsername)) {
+    if (this.agentSessionLogins.has(agentUsername)) {
+      await this.agentSessionLogins.get(agentUsername)
+    } else if (!this._hasSession(agentUsername)) {
       await this._loginAgent(agentUsername)
     }
 
@@ -319,6 +384,7 @@ class GanamosConnector extends BaseCasinoConnector {
 
     const collected = []
     let page = 0
+    let applicationRetries = 0
 
     while (true) {
       if (page >= this.maxPages) {
@@ -362,6 +428,12 @@ class GanamosConnector extends BaseCasinoConnector {
         throw new Error(`Ganamos: unexpected response shape for agent "${agentUsername}" day ${day} page ${page} — expected {status, result}`)
       }
       if (body.status !== 0) {
+        if (body.status === -3 && applicationRetries < APPLICATION_RETRIES) {
+          applicationRetries++
+          await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** applicationRetries))
+          await this._verifyAgentSession(agentUsername)
+          continue // same day and page; only successful pages enter collected
+        }
         throw new Error(`Ganamos: application error (status=${body.status}) for agent "${agentUsername}" day ${day} page ${page}`)
       }
 
@@ -382,6 +454,7 @@ class GanamosConnector extends BaseCasinoConnector {
       }
 
       collected.push(...batch)
+      applicationRetries = 0
       this.log.debug({ agent: agentUsername, day, batchSize: batch.length }, 'Batch received')
 
       if (batch.length < PAGE_COUNT) break // last page (spec: a batch smaller than count ends pagination)
@@ -452,19 +525,19 @@ class GanamosConnector extends BaseCasinoConnector {
       }
       const username = fromIsAgent ? toUser : fromUser
 
+      if (item.operation == null || item.operation === '') {
+        throw new Error(`Ganamos: transaction id=${source_id} for player "${username}" is missing operation`)
+      }
+      if (![0, 1, '0', '1'].includes(item.operation)) {
+        throw new Error(`Ganamos: transaction id=${source_id} has an unsupported operation (expected 0 or 1)`)
+      }
+      const opNumber = Number(item.operation)
+      const tipo = opNumber === 0 ? 'carga' : 'retiro'
+
       if (this._isKnownAgentUsername(username)) {
         this.log.warn({ agent: agente, id: source_id, player: username }, 'Ganamos: discarding transaction — transfer between agents, out of scope (same exclusion as the Excel importer)')
         continue
       }
-
-      if (item.operation == null || item.operation === '') {
-        throw new Error(`Ganamos: transaction id=${source_id} for player "${username}" is missing operation`)
-      }
-      const opNumber = Number(item.operation)
-      if (!Number.isFinite(opNumber)) {
-        throw new Error(`Ganamos: transaction id=${source_id} for player "${username}" has a non-numeric operation: ${JSON.stringify(item.operation)}`)
-      }
-      const tipo = opNumber === 0 ? 'carga' : 'retiro' // operation === 0 -> deposit, everything else -> withdrawal (plan)
 
       if (item.created_at == null || item.created_at === '') {
         throw new Error(`Ganamos: transaction id=${source_id} for player "${username}" is missing created_at`)
@@ -522,7 +595,7 @@ class GanamosConnector extends BaseCasinoConnector {
    * (plan Fase 3: detail is only retained ~60 days upstream — anything that
    * falls out of the sync cadence is lost for good, not just delayed).
    *
-   * `casino_sync_runs` (the table that will hold real per-agent last-sync
+   * `casino_sync_attempts` (the table that will hold real per-agent last-sync
    * timestamps) does not exist yet — that's Fase 4. This method takes the
    * timestamp as a plain argument instead of querying anything itself, so
    * Fase 4 can wire it to a real query without touching this connector, and
@@ -671,9 +744,15 @@ function parseStrictAmount(value) {
  * `headers.get('set-cookie')` form — callers must use `getSetCookie()` to
  * get lines un-joined, since a cookie's own `Expires` attribute contains a
  * comma that a naive split would corrupt). Returns `null` for a line with no
- * parseable `name=value` pair. `expired` is true when `Max-Age` is `<= 0` or
- * `Expires` parses to a point in the past — the two ways a server signals
- * "delete this cookie".
+ * parseable `name=value` pair. `expired` is true when `Max-Age` is `<= 0` or,
+ * only in `Max-Age`'s absence, `Expires` parses to a point in the past — per
+ * RFC 6265 §5.2.2, `Max-Age` takes precedence over `Expires` when a
+ * Set-Cookie carries both (a real, if uncommon, case: some backends emit a
+ * stale/inconsistent `Expires` alongside an authoritative `Max-Age` for
+ * older-client compatibility). Scanning both attributes independently and
+ * flagging `expired` on either match — the original approach here — would
+ * wrongly drop a still-valid session whenever such a `Max-Age` and a past
+ * `Expires` land on the same cookie.
  */
 function parseSetCookie(line) {
   const parts = String(line).split(';')
@@ -684,16 +763,22 @@ function parseSetCookie(line) {
   const value = first.slice(eq + 1).trim()
   if (!name) return null
 
-  let expired = false
-  for (const attr of parts.slice(1)) {
+  const attrs = parts.slice(1).map(attr => {
     const eqIdx = attr.indexOf('=')
-    const attrName  = (eqIdx === -1 ? attr : attr.slice(0, eqIdx)).trim().toLowerCase()
-    const attrValue = (eqIdx === -1 ? ''   : attr.slice(eqIdx + 1)).trim()
-    if (attrName === 'max-age' && Number(attrValue) <= 0) expired = true
-    if (attrName === 'expires') {
-      const t = Date.parse(attrValue)
-      if (!isNaN(t) && t <= Date.now()) expired = true
+    return {
+      name:  (eqIdx === -1 ? attr : attr.slice(0, eqIdx)).trim().toLowerCase(),
+      value: (eqIdx === -1 ? ''   : attr.slice(eqIdx + 1)).trim(),
     }
+  })
+
+  const maxAge = attrs.find(a => a.name === 'max-age' && /^-?\d+$/.test(a.value))
+  let expired
+  if (maxAge) {
+    expired = Number(maxAge.value) <= 0
+  } else {
+    const expires = attrs.find(a => a.name === 'expires')
+    const t = expires ? Date.parse(expires.value) : NaN
+    expired = !isNaN(t) && t <= Date.now()
   }
   return { name, value, expired }
 }

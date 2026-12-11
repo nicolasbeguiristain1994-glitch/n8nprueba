@@ -50,7 +50,7 @@ beforeEach(() => {
 describe('GET /api/dashboard/casino — platform filter (H3)', () => {
   it('every casino_players query filters strictly by platform — no ambiguous-agent fallback', async () => {
     await GetSummary(req('http://x/api/dashboard/casino?platform=bet30'))
-    const queries = allSql().filter(q => q.includes('FROM casino_players'))
+    const queries = allSql().filter(q => q.includes('FROM casino_dashboard_players'))
     expect(queries.length).toBeGreaterThan(0)
     for (const sql of queries) {
       expect(sql).toContain("platform = 'bet30'")
@@ -60,7 +60,7 @@ describe('GET /api/dashboard/casino — platform filter (H3)', () => {
 
   it('consolidado includes all 4 sync platforms, not just zeus/bet30', async () => {
     await GetSummary(req('http://x/api/dashboard/casino?platform=consolidado'))
-    const queries = allSql().filter(q => q.includes('FROM casino_players'))
+    const queries = allSql().filter(q => q.includes('FROM casino_dashboard_players'))
     expect(queries.length).toBeGreaterThan(0)
     for (const sql of queries) {
       expect(sql).toMatch(/platform\s*=\s*ANY\('\{zeus,bet30,ganamos,argenbet\}'::text\[\]\)/)

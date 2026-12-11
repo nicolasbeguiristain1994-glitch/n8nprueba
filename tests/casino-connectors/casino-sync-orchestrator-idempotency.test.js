@@ -5,7 +5,7 @@
  * BaseCasinoConnector subclass (not a mock that just returns a
  * pre-programmed `insertedTxCount`) against the fake in-memory Postgres
  * already used by recompute.test.js. This exercises the full path:
- * advisory lock -> casino_sync_runs bookkeeping -> connector.syncAgent()
+ * advisory lock -> casino_sync_attempts bookkeeping -> connector.syncAgent()
  * (fetch -> normalize -> insertTransactions -> recomputePlayers) -> lock
  * release, ten times over the exact same batch, and asserts on the REAL
  * dedup/aggregation behavior (financial totals, player count, tx count),
@@ -31,7 +31,7 @@ function tx({ username, agente, tipo, monto, fecha, fecha_hora_utc }) {
 }
 
 /**
- * Wraps a fakeCasinoDb pool with casino_sync_runs bookkeeping + advisory
+ * Wraps a fakeCasinoDb pool with casino_sync_attempts bookkeeping + advisory
  * lock support (the two things runOrchestrator needs beyond what
  * BaseCasinoConnector itself touches), delegating anything else to the
  * fake DB's own query dispatch.
@@ -42,16 +42,16 @@ function makeCombinedPool(fakeDb) {
   let locked = false
 
   async function query(sql, params = []) {
-    if (sql.startsWith('INSERT INTO casino_sync_runs')) {
+    if (sql.startsWith('INSERT INTO casino_sync_attempts')) {
       const [platform, agente, startedAt, desde, hasta] = params
       const row = { id: nextId++, platform, agente, started_at: startedAt, range_desde: desde, range_hasta: hasta, status: 'running' }
       runs.push(row)
       return { rows: [{ id: row.id }] }
     }
-    if (sql.startsWith('UPDATE casino_sync_runs') && sql.includes("status = 'running'")) {
+    if (sql.startsWith('UPDATE casino_sync_attempts') && sql.includes("status = 'running'")) {
       return { rowCount: 0 } // no abandoned rows in this test
     }
-    if (sql.startsWith('UPDATE casino_sync_runs')) {
+    if (sql.startsWith('UPDATE casino_sync_attempts')) {
       const [id, status, finishedAt, txInserted, error] = params
       Object.assign(runs.find((r) => r.id === id), { status, finished_at: finishedAt, tx_inserted: txInserted, error })
       return { rowCount: 1 }
@@ -61,6 +61,8 @@ function makeCombinedPool(fakeDb) {
 
   const client = {
     query: async (sql, params = []) => {
+      if (params.length === 2 && sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] }
+      if (params.length === 2 && sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] }
       if (sql.includes('pg_try_advisory_lock')) {
         if (locked) return { rows: [{ locked: false }] }
         locked = true
@@ -68,7 +70,7 @@ function makeCombinedPool(fakeDb) {
       }
       if (sql.includes('pg_advisory_unlock')) {
         locked = false
-        return { rows: [{}] }
+        return { rows: [{ unlocked: true }] }
       }
       const realClient = await fakeDb.pool.connect()
       return realClient.query(sql, params)

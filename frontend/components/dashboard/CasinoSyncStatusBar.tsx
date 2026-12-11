@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { SYNC_PLATFORMS, type SyncPlatform } from '@/lib/casino-agents'
 
 /**
- * Fase 4 (D4, "casino_sync_runs para que un sync caído sea visible /
+ * Fase 4 (D4, "casino_sync_attempts para que un sync caído sea visible /
  * exponé el último estado en el dashboard"): barra compacta de solo lectura
  * que consume GET /api/dashboard/casino/sync-status. No es un rediseño del
  * dashboard — un renglón con 4 badges (uno por plataforma) y un resumen de
@@ -82,9 +82,9 @@ export function CasinoSyncStatusBar() {
 
   if (error) {
     return (
-      <div className="mb-3 px-3 py-2 rounded-lg bg-destructive/10 text-destructive text-xs flex items-center gap-2">
-        <span>⚠</span>
-        <span>Estado de sync no disponible: {error}</span>
+      <div role="alert" className="mb-3 rounded-lg border border-destructive/15 bg-destructive/5 px-3 py-2.5 text-xs text-destructive">
+        <div className="flex flex-wrap items-center gap-2"><span>Estado de sincronización no disponible.</span><button onClick={load} className="ml-auto font-medium underline underline-offset-2">Reintentar estado</button></div>
+        <details className="mt-1"><summary className="cursor-pointer text-muted-foreground">Detalle del problema</summary><p className="mt-2 break-words">{error}</p></details>
       </div>
     )
   }

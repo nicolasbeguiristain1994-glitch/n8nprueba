@@ -5,6 +5,7 @@ import { checkPermissionWithUser } from '@/lib/permissions'
 import { audit } from '@/lib/audit'
 import { visibilityClause } from '@/lib/contact-visibility'
 import { getAppSetting } from '@/lib/app-settings'
+import { contactInactivity, inactivityIdsFilter, readInactivityRange } from '@/lib/contact-inactivity'
 
 const ACTIVIDAD_ALLOWED  = new Set(['nuevo', 'frecuente', 'regular', 'ocasional', 'en_riesgo', 'inactivo', 'perdido'])
 const ANTIGUEDAD_ALLOWED = new Set(['nuevo', 'reciente', 'establecido', 'veterano', 'leal'])
@@ -46,12 +47,9 @@ export async function GET(req: NextRequest) {
   const filterTag     = (req.nextUrl.searchParams.get('tag') || '').trim().slice(0, 100)
   // Filtro "Sin movimiento": contactos sin depósitos en los últimos 12 meses
   const sinMovimiento = req.nextUrl.searchParams.get('sin_movimiento') === 'true'
-  // Inactividad mínima en días, basada en last_activity_at (usado por /segmentacion)
-  const inactividadDiasRaw = req.nextUrl.searchParams.get('inactividad_dias') || ''
-  const inactividadDias = inactividadDiasRaw && /^\d+$/.test(inactividadDiasRaw) ? Number(inactividadDiasRaw) : 0
-  const inactividadFilter = inactividadDias > 0
-    ? ` AND (last_activity_at IS NULL OR last_activity_at < NOW() - INTERVAL '${inactividadDias} days')`
-    : ''
+  let inactivity
+  try { inactivity = readInactivityRange(req.nextUrl.searchParams) }
+  catch (e) { return NextResponse.json({ error: (e as Error).message }, { status: 400 }) }
 
   // actividad y antigüedad llegan como CSV porque el filtro es de selección
   // múltiple ("perdido,inactivo"). Validar el string entero contra la whitelist
@@ -102,6 +100,18 @@ export async function GET(req: NextRequest) {
     user.allowed_agents.length > 0
   ) ? user.allowed_agents : null
 
+  let inactivityIds: string[] | null = null
+  const inactivityLookup = contactInactivity(inactivity, plataforma, 0)
+  if (inactivityLookup.cte) {
+    try {
+      const matches = await query<{ id: string }>(`${inactivityLookup.cte}
+        SELECT id FROM contacts WHERE deleted_at IS NULL${inactivityLookup.sql}`, inactivityLookup.params)
+      inactivityIds = matches.map(row => row.id)
+    } catch {
+      return NextResponse.json({ error: 'No se pudo consultar los movimientos de los contactos. Intentá nuevamente.' }, { status: 500 })
+    }
+  }
+
   // ── select_all: devuelve solo IDs sin paginación ──────────────────────────────
   if (selectAll) {
     // 8 base params: $1=%search%, $2=segment, $3=gaming, $4=panel, $5=linea, $6=actividad, $7=antiguedad, $8=linea_sub
@@ -110,8 +120,15 @@ export async function GET(req: NextRequest) {
       ? ` AND panel = ANY($${9 + vis2.params.length}::text[])`
       : ''
     const agentParams2 = agentAllowed ? [agentAllowed] : []
+    const tagIndex = 9 + vis2.params.length + agentParams2.length
+    const selectTag = filterTag ? ` AND EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id=contacts.id AND ct.tag ILIKE '%' || $${tagIndex} || '%' AND ct.tag NOT LIKE 'casino:%')` : ''
+    const selectParams = [`%${search}%`, segment, gaming, panel, linea, actividad, antiguedad, lineaSub, ...vis2.params, ...agentParams2, ...(filterTag ? [filterTag] : [])]
+    const listFilter = listId ? ` AND id IN (SELECT contact_id FROM contact_list_members WHERE list_id=$${selectParams.length + 1}::uuid)` : ''
+    if (listId) selectParams.push(listId)
+    const inactive = inactivityIdsFilter(inactivityIds, selectParams.length)
     try {
       const idRows = await query<{ id: string }>(`
+        ${inactive.cte}
         SELECT id FROM contacts
         WHERE deleted_at IS NULL
           AND ($1 = '' OR phone_number ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1)
@@ -130,11 +147,10 @@ export async function GET(req: NextRequest) {
               AND ct.tag = ANY(SELECT 'casino:antiguedad:' || unnest(string_to_array($7, ',')))
           ))
           AND ($8 = '' OR linea_sub = $8)
-          ${vis2.sql}${agentFilter2}${plataformaFilter}${sinMovimientoFilter}${inactividadFilter}
+          ${vis2.sql}${agentFilter2}${selectTag}${listFilter}${plataformaFilter}${sinMovimientoFilter}${inactive.sql}
         ORDER BY created_at DESC
         LIMIT 100000
-      `, [`%${search}%`, segment, gaming, panel, linea, actividad, antiguedad, lineaSub,
-          ...vis2.params, ...agentParams2])
+      `, [...selectParams, ...inactive.params])
       return NextResponse.json({ ids: idRows.map(r => r.id) })
     } catch (e) {
       console.error('[/api/contacts GET select_all]', e instanceof Error ? e.message : e)
@@ -168,8 +184,13 @@ export async function GET(req: NextRequest) {
     ? ` AND EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = contacts.id AND ct.tag ILIKE '%' || $${tagCountIdx} || '%' AND ct.tag NOT LIKE 'casino:%')`
     : ''
 
+  const mainParams = [`%${search}%`, limit, offset, segment, gaming, panel, linea, actividad, antiguedad, listId, lineaSub, ...vis.params, ...agentParams, ...tagParams]
+  const countParams = [`%${search}%`, segment, gaming, panel, linea, actividad, antiguedad, listId, lineaSub, ...vis7.params, ...agentParams, ...tagParams]
+  const inactiveMain = inactivityIdsFilter(inactivityIds, mainParams.length)
+  const inactiveCount = inactivityIdsFilter(inactivityIds, countParams.length)
   try {
     const rows = await query(`
+      ${inactiveMain.cte}
       SELECT id, phone_number, first_name, last_name, email,
              status, opt_in_marketing AS opt_in, created_at, segment, panel, gaming::text AS gaming, linea, linea_sub,
              last_deposit_at, total_deposits, total_withdrawals,
@@ -212,14 +233,14 @@ export async function GET(req: NextRequest) {
           SELECT contact_id FROM contact_list_members WHERE list_id = $10::uuid
         ))
         AND ($11 = '' OR linea_sub = $11)
-        ${vis.sql}${agentFilter}${tagFilterMain}${plataformaFilter}${sinMovimientoFilter}${inactividadFilter}
+        ${vis.sql}${agentFilter}${tagFilterMain}${plataformaFilter}${sinMovimientoFilter}${inactiveMain.sql}
       ORDER BY created_at DESC
       LIMIT $2 OFFSET $3
-    `, [`%${search}%`, limit, offset, segment, gaming, panel, linea, actividad, antiguedad, listId, lineaSub,
-        ...vis.params, ...agentParams, ...tagParams])
+    `, [...mainParams, ...inactiveMain.params])
 
     const [{ count }] = await query<{ count: string }>(
-      `SELECT COUNT(*) FROM contacts
+      `${inactiveCount.cte}
+       SELECT COUNT(*) FROM contacts
        WHERE deleted_at IS NULL
          AND ($1 = '' OR phone_number ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1)
          AND ($2 = '' OR segment::text = ANY(string_to_array($2, ',')))
@@ -240,9 +261,8 @@ export async function GET(req: NextRequest) {
            SELECT contact_id FROM contact_list_members WHERE list_id = $8::uuid
          ))
          AND ($9 = '' OR linea_sub = $9)
-         ${vis7.sql}${agentFilterCt}${tagFilterCount}${plataformaFilter}${sinMovimientoFilter}${inactividadFilter}`,
-      [`%${search}%`, segment, gaming, panel, linea, actividad, antiguedad, listId, lineaSub,
-       ...vis7.params, ...agentParams, ...tagParams]
+         ${vis7.sql}${agentFilterCt}${tagFilterCount}${plataformaFilter}${sinMovimientoFilter}${inactiveCount.sql}`,
+      [...countParams, ...inactiveCount.params]
     )
 
     return NextResponse.json({ contacts: rows, total: Number(count), page, limit })

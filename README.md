@@ -3,6 +3,9 @@
 WhatsApp automation dashboard for iGaming operations in LATAM.
 Manages campaigns, contact lists, conversation inbox, WhatsApp line QR linking, and a warmup scheduler.
 
+**Entrega al programador (11/12/2026):** ver [la guía de entrega](docs/handoff-programador-20261211.md)
+para obtener esta versión, configurar el entorno y revisar las verificaciones y pendientes.
+
 ---
 
 ## Stack
@@ -50,7 +53,7 @@ Manages campaigns, contact lists, conversation inbox, WhatsApp line QR linking, 
 
 ```bash
 # 1. Clone
-git clone https://github.com/YOUR_ORG/whatsapp-automation-platform.git
+git clone --branch codex/entrega-programador-20261211 https://github.com/nicolasbeguiristain1994-glitch/n8nprueba.git whatsapp-automation-platform
 cd whatsapp-automation-platform
 
 # 2. Configure environment

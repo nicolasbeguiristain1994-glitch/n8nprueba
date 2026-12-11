@@ -1,0 +1,38 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { InactivityRangeFilter, MovementRangeFilters } from './InactivityRangeFilter'
+afterEach(cleanup)
+it('applies valid bounds explicitly, rejects inverted intervals and clears', () => {
+  const change = vi.fn()
+  render(<InactivityRangeFilter value={{ min: '', max: '' }} onChange={change} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Días sin movimientos' }))
+  fireEvent.change(screen.getByLabelText('Más de'), { target: { value: '15' } })
+  fireEvent.change(screen.getByLabelText('Hasta (inclusive)'), { target: { value: '10' } })
+  expect(screen.getByRole('button', { name: 'Aplicar rango' })).toBeDisabled()
+  expect(change).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Hasta (inclusive)'), { target: { value: '180' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar rango' }))
+  expect(change).toHaveBeenCalledWith({ min: '15', max: '180' })
+  fireEvent.click(screen.getByRole('button', { name: 'Días sin movimientos' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Limpiar rango' }))
+  expect(change).toHaveBeenLastCalledWith({ min: '', max: '' })
+})
+
+it('switches from inactivity to period movement without retaining the old criterion', () => {
+  const change = vi.fn()
+  const { rerender } = render(<MovementRangeFilters value={{ min: '30', max: '90' }} onChange={change} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Con movimientos en el período' }))
+  expect(screen.getByLabelText('Más de')).toHaveValue(null)
+  fireEvent.change(screen.getByLabelText('Más de'), { target: { value: '15' } })
+  fireEvent.change(screen.getByLabelText('Hasta (inclusive)'), { target: { value: '180' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar rango' }))
+  expect(change).toHaveBeenLastCalledWith({ min: '15', max: '180', mode: 'period' })
+  rerender(<MovementRangeFilters value={{ min: '15', max: '180', mode: 'period' }} onChange={change} />)
+  expect(screen.getByRole('button', { name: 'Días sin movimientos' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Con movimientos hace más de 15 y hasta 180 días' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Días sin movimientos' }))
+  expect(screen.getByLabelText('Más de')).toHaveValue(null)
+  fireEvent.change(screen.getByLabelText('Más de'), { target: { value: '20' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar rango' }))
+  expect(change).toHaveBeenLastCalledWith({ min: '20', max: '' })
+})

@@ -66,6 +66,11 @@ describe('GanamosConnector', () => {
     for (const k of ENV_KEYS) delete process.env[k]
     delete process.env.GANAMOS_API_BASE
     jest.spyOn(global, 'setTimeout').mockImplementation((fn) => { fn(); return 0 })
+    // Existing pagination/cookie/DB unit cases isolate the identity boundary.
+    // GanamosSessionHardening + ganamos-live-wiring exercise its real HTTP path.
+    jest.spyOn(GanamosConnector.prototype, '_verifyAgentSession').mockImplementation(async function (agent, cookie = this._cookieHeader(agent)) {
+      this._setJarFromCookieHeader(agent, cookie)
+    })
   })
   afterEach(() => {
     for (const k of ENV_KEYS) delete process.env[k]
@@ -80,7 +85,7 @@ describe('GanamosConnector', () => {
     })
 
     it('throws when config.agentIds contains an agent outside the confirmed 6', () => {
-      const badConfig = { ...CONFIG, agentIds: { ...ALLOWED_AGENT_IDS, adminfara: '999999' } }
+      const badConfig = { ...CONFIG, agentIds: { ...ALLOWED_AGENT_IDS, amdfarabet: '24050612' } }
       expect(() => makeConnector(badConfig)).toThrow(/agentIds/)
     })
 
@@ -102,8 +107,19 @@ describe('GanamosConnector', () => {
 
     it('fetchTransactions rejects an agent username outside the allowed 6', async () => {
       const connector = makeConnector()
-      await expect(connector.fetchTransactions('adminfara', '2026-08-01', '2026-08-01'))
+      await expect(connector.fetchTransactions('amdfarabet', '2026-08-01', '2026-08-01'))
         .rejects.toThrow(/not one of the 6 allowed agents/)
+    })
+  })
+
+  it('preserves password whitespace and uses the corrected adminfara account', () => {
+    process.env.GANAMOS_ADMINFARA_USER = ' adminfara '
+    process.env.GANAMOS_ADMINFARA_PASSWORD = '  password with spaces  '
+    const connector = makeConnector()
+    expect(connector.agentIds.adminfara).toBe('24050926')
+    expect(connector.agentIds.amdfarabet).toBeUndefined()
+    expect(connector._resolveAgentCredentialSource('adminfara')).toMatchObject({
+      user: 'adminfara', password: '  password with spaces  ', hasCredential: true,
     })
   })
 
@@ -149,11 +165,11 @@ describe('GanamosConnector', () => {
       await expect(connector._loginAgent('adminroyal')).rejects.toThrow(/missing credentials for agent "adminroyal"/)
     })
 
-    it('throws when credentials exist but no loginAdapter is injected (real login not captured yet)', async () => {
+    it('throws when credentials exist but no loginAdapter is injected on this connector instance', async () => {
       process.env.GANAMOS_ADMINROYAL_USER = 'u'
       process.env.GANAMOS_ADMINROYAL_PASSWORD = 'p'
       const connector = makeConnector()
-      await expect(connector._loginAgent('adminroyal')).rejects.toThrow(/no login endpoint is implemented/)
+      await expect(connector._loginAgent('adminroyal')).rejects.toThrow(/no login adapter is wired/)
     })
 
     it('logs in via an injected loginAdapter, passing agente/loginUrl/credentials', async () => {
@@ -382,6 +398,19 @@ describe('GanamosConnector', () => {
       expect(secondCookie).toContain('sessionid=old-value')
     })
 
+    it('keeps a rotated cookie whose Max-Age is still positive even when its Expires is in the past (RFC 6265 §5.2.2: Max-Age wins)', async () => {
+      process.env.GANAMOS_ADMINROYAL_SESSION_COOKIE = 'sessionid=old-value'
+      const connector = makeConnector()
+      const fullPage = Array.from({ length: 500 }, (_, i) => rawItem({ id: `p1-${i}` }))
+      global.fetch = jest.fn()
+        .mockResolvedValueOnce(transfersResponse(fullPage, 0, ['sessionid=new-value; Max-Age=2592000; Expires=Wed, 09 Jun 2021 10:18:14 GMT; Path=/']))
+        .mockResolvedValueOnce(transfersResponse([]))
+
+      await connector.fetchTransactions('adminroyal', '2026-08-01', '2026-08-01')
+
+      expect(global.fetch.mock.calls[1][1].headers['Cookie']).toBe('sessionid=new-value')
+    })
+
     it('does not corrupt the jar on a Set-Cookie whose Expires attribute contains a comma', async () => {
       process.env.GANAMOS_ADMINROYAL_SESSION_COOKIE = 'sessionid=old-value'
       const connector = makeConnector()
@@ -419,9 +448,9 @@ describe('GanamosConnector', () => {
       expect(tx.tipo).toBe('carga')
     })
 
-    it('any non-zero operation is a withdrawal (retiro)', async () => {
+    it('operation === 1 is a withdrawal (retiro)', async () => {
       const connector = makeConnector()
-      const raw = { ...rawItem({ operation: 3 }), __agentUsername: 'adminroyal' }
+      const raw = { ...rawItem({ operation: 1 }), __agentUsername: 'adminroyal' }
       const [tx] = await connector.normalizeTransactions([raw])
       expect(tx.tipo).toBe('retiro')
     })

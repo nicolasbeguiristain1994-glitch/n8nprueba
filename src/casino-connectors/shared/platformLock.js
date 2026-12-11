@@ -16,6 +16,8 @@
  * across all of that without ever holding a SQL transaction open during an
  * HTTP call (the lock and per-agent DB writes are independent connections
  * from the pool — see casino-sync-orchestrator.js).
+ * Requires a direct PostgreSQL connection or session-mode pooler; transaction
+ * pooling does not preserve these session advisory locks between queries.
  *
  * The pool passed in MUST allow at least 2 simultaneous connections: one
  * held here for the lock's whole lifetime, plus at least one more for the
@@ -27,6 +29,13 @@
 
 function lockKey(platform) {
   return `casino-sync:${platform}`
+}
+
+// The deployed runner uses a different advisory-lock key space. Hold both on
+// the same session so neither that runner nor an older local runner can overlap.
+const PRODUCTION_LOCK_NAMESPACE = 7125
+function productionLockKey(platform) {
+  return `casino_sync:${platform}`
 }
 
 /**
@@ -44,29 +53,21 @@ function lockKey(platform) {
  */
 async function acquirePlatformLock(pool, platform) {
   const client = await pool.connect()
-  const key    = lockKey(platform)
-
-  let locked
-  try {
-    const { rows } = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key])
-    locked = rows[0]?.locked === true
-  } catch (err) {
-    // Couldn't even ask — don't hand back a client whose state we don't trust.
-    client.release(err)
-    throw err
-  }
-
-  if (!locked) {
-    client.release() // clean — never held past the failed attempt
-    return { acquired: false }
-  }
+  const locks = [
+    { expression: 'hashtext($1)', params: [lockKey(platform)] },
+    { expression: '$1, hashtext($2)', params: [PRODUCTION_LOCK_NAMESPACE, productionLockKey(platform)] },
+  ]
+  const held = []
 
   let released = false
   const release = async () => {
     if (released) return
     released = true
     try {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key])
+      for (const lock of [...held].reverse()) {
+        const { rows } = await client.query(`SELECT pg_advisory_unlock(${lock.expression}) AS unlocked`, lock.params)
+        if (rows[0]?.unlocked !== true) throw new Error('Platform advisory unlock was not confirmed')
+      }
       client.release()
     } catch (err) {
       // Unlock failing means this connection's session-lock state is now
@@ -79,7 +80,23 @@ async function acquirePlatformLock(pool, platform) {
     }
   }
 
+  try {
+    for (const lock of locks) {
+      const { rows } = await client.query(`SELECT pg_try_advisory_lock(${lock.expression}) AS locked`, lock.params)
+      if (rows[0]?.locked !== true) {
+        await release() // also releases the local lock if production is busy
+        return { acquired: false }
+      }
+      held.push(lock)
+    }
+  } catch (err) {
+    // An acquisition error can leave its outcome unknown. Closing the session
+    // releases every held key, including a successful first acquisition.
+    if (!released) { released = true; client.release(err) }
+    throw err
+  }
+
   return { acquired: true, release }
 }
 
-module.exports = { acquirePlatformLock, lockKey }
+module.exports = { acquirePlatformLock, lockKey, productionLockKey, PRODUCTION_LOCK_NAMESPACE }

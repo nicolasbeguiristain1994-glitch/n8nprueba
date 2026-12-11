@@ -11,7 +11,7 @@
  * every name must already be one of that platform's configured agents, it
  * is never a way to sync an unvetted agent), calls runOrchestrator(), and
  * maps its result to a process exit code. All actual sync logic (lock,
- * per-agent incremental window, casino_sync_runs bookkeeping, chunking/
+ * per-agent incremental window, casino_sync_attempts bookkeeping, chunking/
  * concurrency for historical backfills) lives in the orchestrator module so
  * it can be unit-tested without a subprocess and reused in-process by
  * scripts/pipeline-diario.js.
@@ -30,6 +30,7 @@
  */
 
 const { Pool } = require('pg')
+const { isCasinoSyncPaused, pausedSyncResult } = require('../src/casino-connectors/shared/maintenance')
 
 function parseArgs(argv) {
   return Object.fromEntries(
@@ -43,7 +44,8 @@ function parseArgs(argv) {
  * Resolves the CLI invocation into a `runOrchestrator()` call. Exported so
  * tests can exercise the argv → options mapping without spawning a process.
  */
-async function runCli(argv, { pool, createConnector, clock, log } = {}) {
+async function runCli(argv, { pool, createConnector, clock, log, env = process.env } = {}) {
+  if (isCasinoSyncPaused(env)) return pausedSyncResult(parseArgs(argv).platform || null)
   const { runOrchestrator }              = require('./lib/casino-sync-orchestrator')
   const { getDefaultPlatform, getConfigAgents } = require('../src/casino-connectors/index')
 
@@ -88,10 +90,17 @@ async function runCli(argv, { pool, createConnector, clock, log } = {}) {
     agentes,
     chunkDays,
     concurrency,
+    env: { CASINO_SYNC_PAUSED: env.CASINO_SYNC_PAUSED },
   })
 }
 
 async function main() {
+  if (isCasinoSyncPaused()) {
+    const result = pausedSyncResult(parseArgs(process.argv.slice(2)).platform || null)
+    process.stdout.write(`${JSON.stringify(result)}\n`)
+    process.exitCode = 1
+    return result
+  }
   if (!process.env.DATABASE_URL) {
     process.stderr.write('{"level":50,"msg":"DATABASE_URL is required","component":"sync"}\n')
     process.exit(1)
@@ -131,4 +140,4 @@ if (require.main === module) {
   main()
 }
 
-module.exports = { runCli, parseArgs }
+module.exports = { runCli, parseArgs, main }

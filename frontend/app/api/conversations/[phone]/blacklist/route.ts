@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireConversation } from '@/lib/conversation-access'
 import { query } from '@/lib/db'
 import { checkPermissionWithUser } from '@/lib/permissions'
 import { normalizePhone, isUUID } from '@/lib/validate'
@@ -8,7 +9,7 @@ type Params = { params: Promise<{ phone: string }> }
 
 // POST — agregar a blacklist
 export async function POST(req: NextRequest, { params }: Params) {
-  const auth = await checkPermissionWithUser(req, 'conversations', 'read')
+  const auth = await checkPermissionWithUser(req, 'conversations', 'update')
   if (!auth.ok) return auth.response
 
   const { phone } = await params
@@ -21,6 +22,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   const addedBy = isUUID(auth.user.user_id) ? auth.user.user_id : null
 
   try {
+    await requireConversation(auth.user, phone, req.nextUrl.searchParams.get('agent'))
     await query(
       `INSERT INTO blacklist (phone_number_raw, phone_number_normalized, reason, source, added_by)
        VALUES ($1, $2, $3, 'manual', $4::UUID)
@@ -30,6 +32,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     emitUpdate(phone, 'blacklist')
     return NextResponse.json({ ok: true })
   } catch (e) {
+    if (e instanceof Response) return e
     console.error('[POST blacklist]', e instanceof Error ? e.message : e)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
 // PATCH — remover de blacklist
 export async function PATCH(req: NextRequest, { params }: Params) {
-  const auth = await checkPermissionWithUser(req, 'conversations', 'read')
+  const auth = await checkPermissionWithUser(req, 'conversations', 'update')
   if (!auth.ok) return auth.response
 
   const { phone } = await params
@@ -47,6 +50,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const removedBy = isUUID(auth.user.user_id) ? auth.user.user_id : null
 
   try {
+    await requireConversation(auth.user, phone, req.nextUrl.searchParams.get('agent'))
     await query(
       `UPDATE blacklist
        SET removed_at = NOW(), removed_by = $1::UUID
@@ -56,6 +60,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     emitUpdate(phone, 'blacklist')
     return NextResponse.json({ ok: true })
   } catch (e) {
+    if (e instanceof Response) return e
     console.error('[PATCH blacklist]', e instanceof Error ? e.message : e)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }

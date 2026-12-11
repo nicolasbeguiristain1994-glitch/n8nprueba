@@ -84,10 +84,10 @@ describe('CasinoSyncStatusBar', () => {
   })
 
   it('shows a visible error banner (not a blank/silent widget) when the endpoint itself fails', async () => {
-    global.fetch = mockFetchOnce({ error: 'casino_sync_runs no existe' }, false, 503)
+    global.fetch = mockFetchOnce({ error: 'casino_sync_attempts no existe' }, false, 503)
 
     render(<CasinoSyncStatusBar />)
 
-    await waitFor(() => expect(screen.getByText(/casino_sync_runs no existe/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/casino_sync_attempts no existe/)).toBeInTheDocument())
   })
 })

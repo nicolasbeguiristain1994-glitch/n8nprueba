@@ -232,10 +232,10 @@ describe('ArgenBetConnector', () => {
   // ── Pagination ───────────────────────────────────────────────────────────
 
   describe('pagination', () => {
-    it('follows offset pagination across multiple full (50-row) pages and stops on a smaller final batch', async () => {
+    it('follows offset pagination across multiple full (30-row) pages and stops on a smaller final batch', async () => {
       const connector = makeConnector()
-      const page1 = Array.from({ length: 50 }, (_, i) => rawItem({ id: `p1-${i}` }))
-      const page2 = Array.from({ length: 50 }, (_, i) => rawItem({ id: `p2-${i}` }))
+      const page1 = Array.from({ length: 30 }, (_, i) => rawItem({ id: `p1-${i}` }))
+      const page2 = Array.from({ length: 30 }, (_, i) => rawItem({ id: `p2-${i}` }))
       const page3 = Array.from({ length: 12 }, (_, i) => rawItem({ id: `p3-${i}` }))
 
       global.fetch = jest.fn()
@@ -246,14 +246,15 @@ describe('ArgenBetConnector', () => {
       const result = await connector.fetchTransactions('adminroyal', '2026-08-01', '2026-08-02')
 
       expect(global.fetch).toHaveBeenCalledTimes(3)
-      expect(result).toHaveLength(112)
+      expect(result).toHaveLength(72)
 
-      // offset must advance by the running total of rows received, limit stays fixed at 50
+      // offset must advance by the running total of rows received, limit stays fixed at 30
       const urls = global.fetch.mock.calls.map(c => new URL(c[0]))
       expect(urls[0].searchParams.get('offset')).toBe('0')
-      expect(urls[0].searchParams.get('limit')).toBe('50')
-      expect(urls[1].searchParams.get('offset')).toBe('50')
-      expect(urls[2].searchParams.get('offset')).toBe('100')
+      expect(urls[0].searchParams.get('limit')).toBe('30')
+      expect(urls[1].searchParams.get('offset')).toBe('30')
+      expect(urls[2].searchParams.get('offset')).toBe('60')
+      urls.forEach(u => expect(Number(u.searchParams.get('limit'))).toBeLessThanOrEqual(30))
     })
 
     it('stops after a single page smaller than the limit (no extra request)', async () => {
@@ -266,7 +267,7 @@ describe('ArgenBetConnector', () => {
 
     it('throws instead of returning a partial result when maxPages is exceeded (never a silent partial "success")', async () => {
       const connector = makeConnector({ ...CONFIG, maxPages: 2 })
-      const fullPage = Array.from({ length: 50 }, (_, i) => rawItem({ id: `x-${i}` }))
+      const fullPage = Array.from({ length: 30 }, (_, i) => rawItem({ id: `x-${i}` }))
       global.fetch = jest.fn().mockResolvedValue(jsonResponse({ items: fullPage }))
 
       await expect(connector.fetchTransactions('adminroyal', '2026-08-01', '2026-08-02'))
@@ -276,7 +277,7 @@ describe('ArgenBetConnector', () => {
 
     it('throws if the API ignores the limit param and returns more rows than requested', async () => {
       const connector = makeConnector()
-      const oversizedPage = Array.from({ length: 51 }, (_, i) => rawItem({ id: `y-${i}` }))
+      const oversizedPage = Array.from({ length: 31 }, (_, i) => rawItem({ id: `y-${i}` }))
       global.fetch = jest.fn().mockResolvedValueOnce(jsonResponse({ items: oversizedPage }))
       await expect(connector.fetchTransactions('adminroyal', '2026-08-01', '2026-08-02'))
         .rejects.toThrow(/more than the requested limit/)
@@ -376,24 +377,99 @@ describe('ArgenBetConnector', () => {
   // ── Decimal precision (D3) ───────────────────────────────────────────────
 
   describe('decimal precision', () => {
-    it('preserves cents exactly, without rounding, as a fixed 2-decimal value', async () => {
+    it('rejects large cent values that the legacy validator would silently change', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '90071992547409.90' }), __agentUsername: 'adminroyal' }
+      await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/precision loss/)
+    })
+
+    it('rounds a >2-decimal amount HALF_UP to 2 decimals for monto (41810.80969 -> 41810.81)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: 41810.80969 }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('41810.81')
+    })
+
+    it('rounds the classic float trap correctly via exact-decimal BigInt math (1.005 -> 1.01, not 1.00)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: 1.005 }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('1.01')
+    })
+
+    it('rounds the exact live withdrawal total confirmed for adminroyal (14920991.66717 -> 14920991.67)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '14920991.66717' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('14920991.67')
+      const details = JSON.parse(tx.raw_detalles)
+      expect(details.amount_original).toBe('14920991.66717')
+      expect(details.rounding_policy).toBe('HALF_UP_2DP')
+    })
+
+    it('preserves an already-2-decimal amount exactly, with no spurious rounding', async () => {
       const connector = makeConnector()
       const raw = { ...rawItem({ amount: 14920991.67 }), __agentUsername: 'adminroyal' }
       const [tx] = await connector.normalizeTransactions([raw])
       expect(tx.monto).toBe('14920991.67')
     })
 
-    it('takes the absolute value regardless of sign', async () => {
+    it('takes the absolute value for monto but retains the original sign in raw_detalles.amount_original', async () => {
       const connector = makeConnector()
       const raw = { ...rawItem({ amount: -250.10 }), __agentUsername: 'adminroyal' }
       const [tx] = await connector.normalizeTransactions([raw])
       expect(tx.monto).toBe('250.10')
+      expect(JSON.parse(tx.raw_detalles).amount_original).toBe('-250.1')
     })
 
-    it('throws instead of silently rounding an amount with more than 2 decimal places', async () => {
+    it('rounds a negative >2-decimal amount to a positive magnitude while keeping the sign on amount_original', async () => {
       const connector = makeConnector()
-      const raw = { ...rawItem({ amount: 100.567 }), __agentUsername: 'adminroyal' }
-      await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/invalid amount/)
+      const raw = { ...rawItem({ amount: '-41810.80969' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('41810.81')
+      expect(JSON.parse(tx.raw_detalles).amount_original).toBe('-41810.80969')
+    })
+
+    it('leaves an exact cent value untouched (no off-by-one from rounding logic)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '100.50' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('100.50')
+    })
+
+    it('carries a rounded-up cent into the whole-peso digit (0.995 -> 1.00)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '0.995' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('1.00')
+    })
+
+    it('rounds down a tiny sub-cent amount to zero without treating it as missing', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '0.001' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('0.00')
+    })
+
+    it('rounds a zero amount to "0.00" instead of throwing (zero is not the same as missing)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: 0 }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('0.00')
+    })
+
+    it('rejects an amount whose rounded cents would exceed Number.MAX_SAFE_INTEGER even though the grammar itself accepts the digit count', async () => {
+      const connector = makeConnector()
+      // 15-digit integer part (within the grammar's own 15-digit cap) whose
+      // cents (*100, +2 digits) land well past MAX_SAFE_INTEGER (16 digits).
+      const raw = { ...rawItem({ amount: '900719925474099.00' }), __agentUsername: 'adminroyal' }
+      await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/non-numeric amount/)
+    })
+
+    it('rejects an amount whose digit count exceeds the grammar cap outright (pathological input, never reaches BigInt math)', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '1'.repeat(20) + '.00' }), __agentUsername: 'adminroyal' }
+      await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/non-numeric amount/)
     })
 
     it('throws instead of treating a null/empty amount as zero', async () => {
@@ -420,6 +496,20 @@ describe('ArgenBetConnector', () => {
       const connector = makeConnector()
       const raw = { ...rawItem({ amount: '1e3' }), __agentUsername: 'adminroyal' }
       await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/non-numeric amount/)
+    })
+
+    it('throws on a decimal string with leading/trailing whitespace junk, instead of trimming it', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: ' 100.50 ' }), __agentUsername: 'adminroyal' }
+      await expect(connector.normalizeTransactions([raw])).rejects.toThrow(/non-numeric amount/)
+    })
+
+    it('accepts an explicit leading "+" sign and retains it verbatim in amount_original', async () => {
+      const connector = makeConnector()
+      const raw = { ...rawItem({ amount: '+100.50' }), __agentUsername: 'adminroyal' }
+      const [tx] = await connector.normalizeTransactions([raw])
+      expect(tx.monto).toBe('100.50')
+      expect(JSON.parse(tx.raw_detalles).amount_original).toBe('+100.50')
     })
   })
 

@@ -397,7 +397,11 @@ BEGIN
       r.ngr_total,
       r.arpu,
       r.dias_activo,
-      ROUND(r.prank * 100, 2)                          AS ltv_percentil,
+      -- r.prank es double precision (PERCENT_RANK() OVER ...); round(double
+      -- precision, integer) no existe en PostgreSQL (solo round(numeric,
+      -- integer) toma precisión) — sin el cast la función falla en runtime
+      -- con "function round(double precision, integer) does not exist".
+      ROUND((r.prank * 100)::numeric, 2)               AS ltv_percentil,
       -- Mapeo percentil → ltv_score
       CASE
         WHEN r.prank >= 0.90 THEN 60   -- super_vip

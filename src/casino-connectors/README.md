@@ -15,7 +15,8 @@ src/casino-connectors/
 ├── bet30/
 │   └── Bet30Connector.js        ← Bet30 skin de Zeus (hereda ZeusConnector)
 ├── argenbet/
-│   └── ArgenBetConnector.js     ← implementación ArgenBet (fase 2, ver sección propia abajo)
+│   ├── ArgenBetConnector.js     ← implementación ArgenBet (fase 2, ver sección propia abajo)
+│   └── ArgenBetLoginAdapter.js  ← login/refresh real, construido a partir de evidencia pública (NO validado en vivo)
 ├── index.js                     ← factory principal
 └── README.md
 src/config/
@@ -28,10 +29,10 @@ src/config/
 |------------|------------|---------------------|----------------------------------------|---------------------------------------------|
 | `zeus`     | `zeus`     | `ZeusConnector`      | `https://local-admin2.zeuscasino.fun` | `ZEUS_API_KEY`, `ZEUS_PLAYER_TOKEN`         |
 | `bet30`    | `bet30`    | `Bet30Connector`     | `https://local-admin2.bet30.world`    | `BET30_API_KEY`, `BET30_PLAYER_TOKEN`       |
-| `argenbet` | `argenbet` | `ArgenBetConnector`  | `https://admin.argenbet.net`          | `ARGENBET_PLAYER_TOKEN` (Bearer, sin API key) |
-| `ganamos`  | `ganamos`  | `GanamosConnector`   | `https://agents.ganamosnet.org`       | `GANAMOS_<AGENTE>_SESSION_COOKIE` (dev) o `GANAMOS_<AGENTE>_USER`+`_PASSWORD` — una sesión por agente, sin token de plataforma |
+| `argenbet` | `argenbet` | `ArgenBetConnector`  | `https://admin.argenbet.net`          | `ARGENBET_PLAYER_TOKEN` (Bearer, sin API key) o `ARGENBET_ADMIN_USER`+`_PASSWORD` (login/refresh real vía `ArgenBetLoginAdapter`, construido de evidencia pública, signin+refresh validados en vivo 2026-09-22) |
+| `ganamos`  | `ganamos`  | `GanamosConnector`   | `https://agents.ganamosnet.org`       | `GANAMOS_<AGENTE>_SESSION_COOKIE` (dev, tiene precedencia) o `GANAMOS_<AGENTE>_USER`+`_PASSWORD` (login real por agente vía `GanamosLoginAdapter`, construido de evidencia pública, login+check validados en vivo 2026-09-22 para 4 de 6 agentes) — una sesión por agente, sin token de plataforma |
 
-Variables opcionales de override de base URL: `ZEUS_API_BASE`, `BET30_API_BASE`, `ARGENBET_API_BASE`.
+Variables opcionales de override de base URL: `ZEUS_API_BASE`, `BET30_API_BASE`, `ARGENBET_API_BASE`, `GANAMOS_API_BASE`.
 
 ## Cómo agregar una nueva plataforma
 
@@ -150,10 +151,10 @@ Contrato que todo `normalizeTransactions()` debe cumplir:
 | `username`      | `string`          | Username del jugador                               |
 | `agente`        | `string`          | Username del agente responsable (del response API) |
 | `tipo`          | `'carga'|'retiro'`| Tipo de transacción                                |
-| `monto`         | `number \| string`| `Math.abs(rawValue)` — sin redondear (D3: cargar/persistir cargas y retiros preserva centavos). Zeus usa `number`; Argenbet usa un string de 2 decimales fijos (`toFixed(2)`), igual convención que `src/casino-import/excel.js`, para no introducir error de punto flotante antes de llegar a SQL. |
+| `monto`         | `number \| string`| `Math.abs(rawValue)`. Zeus usa `number` sin redondear (D3: preserva centavos tal cual). Argenbet usa un string de 2 decimales fijos (`"N.NN"`), igual convención que `src/casino-import/excel.js`, redondeado HALF_UP a partir del decimal exacto recibido (hasta 5 decimales confirmados en vivo) vía BigInt sobre el string — nunca aritmética de punto flotante, y nunca se enruta por `Number()`/`toFixed()` antes de redondear (evita el caso clásico `1.005 -> 1.00`). El valor exacto original (con signo, sin redondear) se conserva en `raw_detalles.amount_original`. |
 | `fecha`         | `string`          | `YYYY-MM-DD` en timezone local de la plataforma    |
 | `fecha_hora_utc`| `string \| null`  | Timestamp ISO UTC completo si disponible           |
-| `raw_detalles`  | `string`          | Descripción original de la transacción             |
+| `raw_detalles`  | `string`          | Descripción original de la transacción. En Argenbet es JSON: `{ operation, amount_original, rounding_policy: 'HALF_UP_2DP' }` — no un string plano como en el resto de los conectores. |
 
 ---
 
@@ -246,7 +247,11 @@ Archivos de tests en `tests/casino-connectors/`:
 | `BaseCasinoConnector.test.js`    | 56    | atomicidad, reintentos + re-auth en 401/403, recomputePlayers (estructura SQL), colisiones de identidad `source_id`/`fecha`/`agente` (fase 2), canonicalización exacta de `monto` sin `Number`/`toFixed`, conteo de `insertedTxCount` vía `RETURNING xmax=0` (nunca cuenta backfills), advisory lock incondicional (con y sin `source_id`) |
 | `ZeusConnector.test.js`          | 36    | fetch, normalización, fechas UTC→ART, healthCheck, auto-login + redacción de secretos |
 | `ArgenBetConnector.test.js`      | 46    | paginación, rol INCOME/OUTCOME (H10), timezone AR, precisión decimal, re-auth en 401, identidad compatible con el importador de Excel, colisiones intra/entre-batch, advisory lock compartido |
+| `ArgenBetLoginAdapter.test.js`   | 21    | login/refresh reales construidos de evidencia pública (no validados en vivo): signin inicial exacto, refresh en un segundo `login()`, fallback a signin ante refresh rechazado/vencido sin loop infinito, body malformado, timeout/red/no-200 saneados (nunca filtran credenciales/token), concurrencia single-flight |
+| `argenbet-live-wiring.test.js`   | 5     | wiring por defecto en `createConnector` (adapter real solo con ambas credenciales; modo estático y adaptador falso inyectado siguen intactos) y flujo end-to-end de reintento en 401 con bearer renovado |
 | `GanamosConnector.test.js`       | 73    | login por agente (cookie estática/adaptador), cookie jar real (rotación vía `Set-Cookie`, merge/borrado por nombre), ventana de 24h, paginación y corte en 500, `status!==0`, lado jugador/`operation`, validación estricta de `id`/`from_user`/`to_user`/`amount`, `created_at` naive-UTC, identidad compatible con el importador de Excel, aislamiento de cookies entre agentes concurrentes, re-auth scoped en 401, agente sin credenciales no frena a otros, `checkStaleSync` |
+| `GanamosLoginAdapter.test.js`    | 25    | login real construido de evidencia pública (no validado en vivo): POST exacto a `/api/user/login`, éxito solo con HTTP 200 + `status===0`, extracción de `Cookie` desde `Set-Cookie` (merge por nombre, exclusión de cookies vencidas/borradas, `Expires` con coma preservado, `=` embebido en el value), body malformado, timeout/red/no-200 saneados (nunca filtran credenciales), single-flight por agente y aislamiento entre agentes concurrentes |
+| `ganamos-live-wiring.test.js`    | 5     | wiring por defecto en `createConnector` (adaptador real siempre wireado; cookie estática por agente sigue teniendo precedencia; adaptador falso inyectado sigue intacto) y flujo end-to-end de reintento en 401 con cookie de sesión renovada |
 | `factory.test.js`                | 11    | resolución de clases, credenciales, plataforma desconocida |
 | `recompute.test.js`              | 6     | idempotencia end-to-end (D1/D2/D3) contra un fake Postgres in-memory |
 
@@ -259,5 +264,23 @@ Para auto-login configurar también `<PLATAFORMA>_LOGIN_CLIENT_ID` y
 usuario/contraseña. La configuración contiene únicamente los nombres de
 esas variables; no se guardan los valores de las credenciales en ella.
 El modo de token estático sigue disponible si no se configura auto-login.
-Ver la guía de instalación y los pendientes de login de Argenbet/Ganamos
-en `docs/runbooks/casino-api-sync-handoff.md`.
+
+Argenbet ya tiene un login/refresh real (`ArgenBetLoginAdapter`, construido a
+partir de evidencia pública), wireado por defecto en `createConnector` cuando
+están `ARGENBET_ADMIN_USER`+`ARGENBET_ADMIN_PASSWORD`. Signin y refresh fueron
+validados en vivo con autorización del propietario el 2026-09-22 (HTTP 200 en
+ambos, ver evidencia); recuperación ante un 401 real, expiración efectiva y
+acceso a movimientos siguen sin probar en vivo.
+Ganamos también tiene ahora un login real (`GanamosLoginAdapter`, construido a
+partir de evidencia pública del bundle del panel). Login y `/api/user/check`
+fueron validados en vivo el 2026-09-22 para 4 de los 6 agentes configurados
+(los otros 2 rechazaron las credenciales probadas, HTTP 400 status -3 — a
+corregir por el propietario, no un problema del adaptador). Se wirea siempre
+por defecto en `createConnector` — a diferencia de Argenbet, el login de
+Ganamos es por agente, no por conector, así que la precedencia de
+`GANAMOS_<AGENTE>_SESSION_COOKIE` y el error visible por agente sin
+credenciales siguen intactos dentro de `GanamosConnector._loginAgent`.
+Reautenticación ante expiración/401 real y consulta de movimientos siguen sin
+probar en vivo para Ganamos. Ver la evidencia completa de ambos contratos en
+`docs/runbooks/casino-login-contract-evidence.md` y la guía de instalación en
+`docs/runbooks/casino-api-sync-handoff.md`.

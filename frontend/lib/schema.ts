@@ -9,7 +9,9 @@
  *   const { email, role } = parsed.data
  */
 
+import { AGENT_KEYS, canonicalAgent } from './agent-scope'
 import { z }          from 'zod'
+import { CampaignTemplateParamsSchema } from './campaign-template'
 import { NextResponse } from 'next/server'
 import { audit }       from '@/lib/audit'
 import { securityLog } from '@/lib/security-log'
@@ -69,9 +71,8 @@ export async function handleValidationError(
 export const ROLES   = ['admin', 'operator', 'viewer']   as const
 export const SECTORS = [
   'dashboard', 'contacts', 'campaigns', 'conversations', 'lines',
-  'warmup', 'tasks', 'estadisticas', 'automations', 'blacklist',
+  'warmup', 'calendar', 'tasks', 'estadisticas', 'automations', 'blacklist',
   'templates', 'tickets', 'users', 'settings', 'lists', 'send',
-  'encuestas',
 ] as const
 
 const RoleEnum    = z.enum(ROLES)
@@ -86,7 +87,7 @@ export const CreateUserSchema = z.object({
   role:     RoleEnum,
   sectors:  SectorsArray,
   can_download_contacts: z.boolean().optional().default(true),
-  allowed_agents:        z.array(z.string().max(64)).optional().default([]),
+  allowed_agents:        z.array(z.string().max(64).transform(canonicalAgent).pipe(z.enum(AGENT_KEYS))).optional().default([]),
 })
 export type CreateUserInput = z.infer<typeof CreateUserSchema>
 
@@ -97,7 +98,7 @@ export const UpdateUserSchema = z.object({
   is_active: z.boolean().optional(),
   password: z.string().min(10, 'Password must be at least 10 characters').max(128).optional(),
   can_download_contacts: z.boolean().optional(),
-  allowed_agents: z.array(z.string().max(64)).optional(),
+  allowed_agents: z.array(z.string().max(64).transform(canonicalAgent).pipe(z.enum(AGENT_KEYS))).optional(),
 }).strict() // reject unknown keys to prevent mass-assignment
 export type UpdateUserInput = z.infer<typeof UpdateUserSchema>
 
@@ -126,6 +127,7 @@ export type UpdateContactInput = z.infer<typeof UpdateContactSchema>
 // ── Send schemas ──────────────────────────────────────────────────────────────
 
 export const SendSchema = z.object({
+  conversation_agent: z.enum([...AGENT_KEYS, 'none', 'all']).optional(),
   phones:      z.array(z.string().min(1))
                  .min(1,   'phones debe tener al menos 1 número')
                  .max(100, 'phones no puede tener más de 100 números'),
@@ -154,6 +156,7 @@ const CAMPAIGN_TYPES = ['promotion', 'retention', 'onboarding', 'support', 'surv
 const DELAY_TYPES    = ['gaussian', 'human_noisy', 'uniform'] as const
 
 export const CreateCampaignSchema = z.object({
+  agent_key: z.enum(AGENT_KEYS).nullable().optional(),
   name:                 z.string().min(1, 'El nombre de la campaña es requerido').max(255),
   message:              z.string().max(4096).optional(),
   messages:             z.array(z.string().max(4096)).min(1).max(10).optional(),
@@ -162,8 +165,8 @@ export const CreateCampaignSchema = z.object({
   list_id:              z.string().uuid('list_id debe ser un UUID válido').optional().nullable(),
   prospect_list_id:     z.string().uuid('prospect_list_id debe ser un UUID válido').optional().nullable(),
   scheduled_at:         z.string().optional().nullable(),
-  antiblock_delay_min:  z.number().min(1).optional(),
-  antiblock_delay_max:  z.number().min(1).optional(),
+  antiblock_delay_min:  z.number().int().min(3).max(300).optional(),
+  antiblock_delay_max:  z.number().int().min(3).max(300).optional(),
   type:                 z.enum(CAMPAIGN_TYPES).optional(),
   personalize_name:     z.boolean().optional(),
   use_multi_line:       z.boolean().optional(),
@@ -173,6 +176,9 @@ export const CreateCampaignSchema = z.object({
   anti_ban_profile_id:  z.string().uuid('anti_ban_profile_id debe ser un UUID válido').optional().nullable(),
   enable_mini_sessions: z.boolean().optional(),
   mini_session_text:    z.string().max(500).optional(),
+  message_type:        z.enum(['text', 'template']).optional(),
+  template_id:         z.string().uuid().nullable().optional(),
+  template_params:     CampaignTemplateParamsSchema.nullable().optional(),
 })
 export type CreateCampaignInput = z.infer<typeof CreateCampaignSchema>
 
@@ -208,29 +214,11 @@ export type UpdateCasinoPlayerInput = z.infer<typeof UpdateCasinoPlayerSchema>
 
 // ── Template schemas ──────────────────────────────────────────────────────────
 
-const TEMPLATE_CATEGORIES = ['UTILITY', 'MARKETING', 'AUTHENTICATION'] as const
-const TEMPLATE_LANGUAGES  = ['es', 'en', 'pt_BR', 'pt', 'fr', 'de', 'it', 'ar', 'zh_CN'] as const
-const TEMPLATE_STATUSES   = ['BORRADOR', 'EN_REVISION', 'APROBADA', 'RECHAZADA', 'DESHABILITADA'] as const
-
-const TemplateComponentSchema = z.record(z.string(), z.unknown())
-
-export const CreateTemplateSchema = z.object({
-  name:       z.string().min(1, 'El nombre es requerido').max(255),
-  category:   z.enum(TEMPLATE_CATEGORIES),
-  language:   z.enum(TEMPLATE_LANGUAGES).optional().default('es'),
-  components: z.array(TemplateComponentSchema).optional().default([]),
-})
-export type CreateTemplateInput = z.infer<typeof CreateTemplateSchema>
-
-export const UpdateTemplateSchema = z.object({
-  name:             z.string().min(1).max(255).optional(),
-  category:         z.enum(TEMPLATE_CATEGORIES).optional(),
-  language:         z.enum(TEMPLATE_LANGUAGES).optional(),
-  components:       z.array(TemplateComponentSchema).optional(),
-  status:           z.enum(TEMPLATE_STATUSES).optional(),
-  rejection_reason: z.string().max(1000).optional().nullable(),
-})
-export type UpdateTemplateInput = z.infer<typeof UpdateTemplateSchema>
+// Defined in a browser-safe module so the templates page validates with the same rules.
+export {
+  CreateTemplateSchema, UpdateTemplateSchema,
+  type CreateTemplateInput, type UpdateTemplateInput,
+} from './template-validation'
 
 // ── Automation schemas ────────────────────────────────────────────────────────
 

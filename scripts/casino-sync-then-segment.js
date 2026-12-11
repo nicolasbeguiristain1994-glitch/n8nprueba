@@ -26,6 +26,7 @@
 
 const { spawn } = require('child_process')
 const path      = require('path')
+const { isCasinoSyncPaused, pausedSyncResult } = require('../src/casino-connectors/shared/maintenance')
 
 const sepIndex = process.argv.indexOf('--')
 const syncArgs = sepIndex === -1 ? [] : process.argv.slice(sepIndex + 1)
@@ -45,14 +46,26 @@ function run(script, args) {
 }
 
 async function main() {
+  const stopIfPaused = () => {
+    if (!isCasinoSyncPaused()) return null
+    const result = pausedSyncResult(syncArgs.find(arg => arg.startsWith('--platform='))?.slice('--platform='.length) || null)
+    process.stdout.write(`${JSON.stringify(result)}\n`)
+    process.exitCode = 1
+    return result
+  }
+  const initialPause = stopIfPaused()
+  if (initialPause) return initialPause
   const syncCode = await run(syncScript, syncArgs)
   if (syncCode !== 0) {
     console.error(`[casino-sync-then-segment] sync-casino-players-live.js salió con código ${syncCode} — segmentación NO se ejecuta`)
     process.exit(syncCode)
   }
 
+  const nextStepPause = stopIfPaused()
+  if (nextStepPause) return nextStepPause
   const segCode = await run(segScript, [])
   process.exit(segCode)
 }
 
-main()
+if (require.main === module) main()
+module.exports = { main }

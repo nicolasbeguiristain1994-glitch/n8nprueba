@@ -16,9 +16,9 @@ interface RunRow {
 /**
  * GET /api/dashboard/casino/sync-status
  *
- * Fase 4 (D4, "casino_sync_runs para que un sync caído sea visible"):
+ * Fase 4 (D4, "casino_sync_attempts para que un sync caído sea visible"):
  * último estado real de sincronización por (platform, agente), leído de
- * `casino_sync_runs` (migración 128). No rediseña el dashboard — es un
+ * `casino_sync_attempts` (migración 128). No rediseña el dashboard — es un
  * endpoint de solo lectura para que la UI existente pueda pintar un badge
  * running/ok/error por plataforma sin adivinar nada a partir de
  * MAX(fecha_hora_utc).
@@ -49,26 +49,26 @@ export async function GET(req: Request) {
       query<RunRow>(
         `SELECT DISTINCT ON (platform, agente)
            platform, agente, status, started_at, finished_at, tx_inserted, error
-         FROM casino_sync_runs
+         FROM casino_sync_attempts
          WHERE status != 'skipped' AND agente IS NOT NULL
          ORDER BY platform, agente, started_at DESC, id DESC`,
       ),
       query<{ platform: string; agente: string; finished_at: string }>(
         `SELECT platform, agente, MAX(finished_at) AS finished_at
-         FROM casino_sync_runs
+         FROM casino_sync_attempts
          WHERE status = 'ok' AND agente IS NOT NULL
          GROUP BY platform, agente`,
       ),
       query<{ platform: string; started_at: string }>(
         `SELECT DISTINCT ON (platform) platform, started_at
-         FROM casino_sync_runs
+         FROM casino_sync_attempts
          WHERE status = 'skipped'
          ORDER BY platform, started_at DESC, id DESC`,
       ),
       query<RunRow>(
         `SELECT DISTINCT ON (platform)
            platform, agente, status, started_at, finished_at, tx_inserted, error
-         FROM casino_sync_runs
+         FROM casino_sync_attempts
          WHERE status != 'skipped' AND agente IS NULL
          ORDER BY platform, started_at DESC, id DESC`,
       ),
@@ -117,12 +117,12 @@ export async function GET(req: Request) {
     // 42P01 = undefined_table (Postgres error code) — migración 128 no
     // aplicada todavía. Chequeo por CÓDIGO, no por texto del mensaje: un
     // error de permisos o un bug de query distintos también pueden
-    // mencionar "casino_sync_runs" en su mensaje sin ser "la tabla no
+    // mencionar "casino_sync_attempts" en su mensaje sin ser "la tabla no
     // existe", y reportarlo como tal sería engañoso.
     const code = (e as { code?: string })?.code
     if (code === '42P01') {
       return NextResponse.json(
-        { error: 'casino_sync_runs no existe — aplicar db/migrations/128_casino_sync_runs.sql' },
+        { error: 'casino_sync_attempts no existe — aplicar db/migrations/128_casino_sync_attempts.sql' },
         { status: 503 },
       )
     }

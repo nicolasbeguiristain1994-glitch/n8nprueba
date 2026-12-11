@@ -173,7 +173,7 @@ class BaseCasinoConnector {
       // insertTransactions() already committed its own transaction — this
       // failure does NOT roll that back. Attach the real count so the
       // orchestrator can still persist what was actually written to
-      // casino_sync_runs.tx_inserted on the failed row (never silently
+      // casino_sync_attempts.tx_inserted on the failed row (never silently
       // reported as 0 just because the run as a whole errored), and so this
       // is recognizable as "data landed but players are stale" rather than
       // "nothing happened" — that distinction is what lets

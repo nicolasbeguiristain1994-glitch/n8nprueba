@@ -4,7 +4,10 @@ const { BaseCasinoConnector } = require('../base/BaseCasinoConnector')
 const { utcToLocalDate, extractUtcTimestamp, addOneDay } = require('../shared/dateHelpers')
 const { recordId, amount: validateAmount } = require('../../casino-import/excel')
 
-const PAGE_LIMIT     = 50  // ArgenBet's API hard-fails with HTTP 400 above this — never configurable.
+const PAGE_LIMIT     = 30  // ArgenBet's API hard-fails with HTTP 400 above this — never configurable.
+                            // Confirmed live 2026-09-22 (authorized adminroyal read): limit=50 now
+                            // returns 400 BAD_REQUEST "limit: Too big: expected number to be <=30".
+                            // The earlier 50 figure was the original plan's value, since superseded.
 const DEFAULT_MAX_PAGES = 500
 
 /**
@@ -28,14 +31,17 @@ const ALLOWED_AGENT_IDS = Object.freeze({
  * Endpoint:  GET /api/backoffice/v1/account-transfers/player
  * Auth:      Bearer JWT only (no X-Api-Key, unlike Zeus/Bet30).
  *
- * Token (today): ARGENBET_PLAYER_TOKEN, a static token set manually — the
- * real login endpoint has not been captured yet (see `authenticate()` TODO
- * below). Do NOT invent the login contract; wait for sanitized captures from
- * the account owner (URL, method, body, token path in the response, TTL,
- * refresh flow).
+ * Token: by default, `src/casino-connectors/index.js` wires a real
+ * `ArgenBetLoginAdapter` (POST /api/backoffice/v1/auth/signin, built from
+ * public evidence — see that module's own docstring) whenever
+ * ARGENBET_ADMIN_USER/ARGENBET_ADMIN_PASSWORD are both set; this login is
+ * NOT live-validated end to end. Without those, a static
+ * ARGENBET_PLAYER_TOKEN set manually is still supported (rotated by hand
+ * when it expires).
  *
- * Pagination: offset-based, `limit` FIXED at 50 (the API returns HTTP 400 for
- * anything higher — confirmed manually, see `docs/argenbet-export-consola.js`).
+ * Pagination: offset-based, `limit` FIXED at 30 (the API returns HTTP 400 for
+ * anything higher — confirmed live 2026-09-22 against adminroyal, see
+ * `docs/argenbet-export-consola.js`; the plan's original 50 is historical only).
  * A batch smaller than `limit` means "no more data" and ends the loop. If
  * `config.maxPages` is exceeded without that happening, this throws instead
  * of returning whatever was collected so far — a sync that silently returns
@@ -53,15 +59,15 @@ class ArgenBetConnector extends BaseCasinoConnector {
   /**
    * @param {object} config
    * @param {import('pg').Pool} pool
-   * @param {{ login: () => Promise<{ token: string }> } | null} loginAdapter
-   *   Injectable login adapter (fase 2 requirement): the real ArgenBet login
-   *   endpoint is not known yet, so production code has nothing to call.
-   *   Without one, `authenticate()` is a safe no-op (see its own docstring
-   *   for why) and a persistently-401ing static token still fails loudly via
-   *   `_fetchWithRetry`'s own non-retriable-4xx error. Tests inject a fake
-   *   adapter to exercise the re-auth-on-401 success path without inventing
-   *   a real contract. `config.loginUrl` is reserved for when the real
-   *   endpoint is captured (see TODO in `authenticate()`).
+   * @param {{ login: (args: { loginUrl: string|null, credentials: { user: string, password: string } }) => Promise<{ token: string }> } | null} loginAdapter
+   *   Injectable login adapter (fase 2 requirement, real implementation added
+   *   later — see `ArgenBetLoginAdapter`). `src/casino-connectors/index.js`
+   *   injects the real adapter by default when admin credentials are
+   *   configured; pass `null` (or a fake, as tests do) to keep the
+   *   static-`ARGENBET_PLAYER_TOKEN`-only behavior. Without one,
+   *   `authenticate()` is a safe no-op (see its own docstring for why) and a
+   *   persistently-401ing static token still fails loudly via
+   *   `_fetchWithRetry`'s own non-retriable-4xx error.
    */
   constructor(config, pool, loginAdapter = null) {
     super(config, pool)
@@ -113,20 +119,20 @@ class ArgenBetConnector extends BaseCasinoConnector {
   }
 
   /**
-   * TODO(argenbet-login): the real login endpoint is NOT captured yet. Per
-   * the coordinator's brief, do not invent it — the owner still owes:
-   *   - loginUrl (full path) and HTTP method
-   *   - request body shape (fields, encoding)
-   *   - path to the token inside the response body
-   *   - token TTL and whether/how it's refreshed (refresh token? re-login?)
-   * Until then, this only supports:
+   * The real login endpoint (`POST /api/backoffice/v1/auth/signin`) is
+   * captured from public evidence (the site's own static bundle, plus an
+   * owner-confirmed HTTP 200) — see `ArgenBetLoginAdapter` for the exact
+   * contract and its own caveats. It is NOT live-validated end to end; see
+   * docs/runbooks/casino-api-sync-handoff.md. `src/casino-connectors/index.js`
+   * wires a real `ArgenBetLoginAdapter` by default when
+   * ARGENBET_ADMIN_USER/ARGENBET_ADMIN_PASSWORD are both set. Without them
+   * (or with neither configured), this only supports:
    *   (a) a static token via ARGENBET_PLAYER_TOKEN (set manually, rotated by
    *       hand when it expires), and
    *   (b) an INJECTED `loginAdapter` (constructor 3rd arg) for callers who
-   *       already have a working login implementation elsewhere and want
-   *       `_fetchWithRetry`'s 401-triggered re-auth to use it. This is how
-   *       Fase 4 (or the account owner) plugs in the real thing later
-   *       without touching this file again.
+   *       want to bypass the default wiring — e.g. tests using a fake
+   *       adapter to exercise the re-auth-on-401 path without any real HTTP
+   *       call.
    * With neither configured, a 401 must still fail loudly eventually — never
    * loop forever and never look like a successful, empty sync. It just isn't
    * THIS method's job to throw that: `scripts/sync-casino-players-live.js`
@@ -135,34 +141,36 @@ class ArgenBetConnector extends BaseCasinoConnector {
    * ZeusConnector, whose own `authenticate()` is a safe no-op when no
    * auto-login credentials are configured (falls back to its static token).
    * If this method threw here, the static-`ARGENBET_PLAYER_TOKEN`-only mode
-   * the brief explicitly asks for ("desarrollo/pruebas mientras no exista
-   * login real") would be unusable — the orchestrator would crash before
-   * ever making a request. The actual visible failure for a truly expired
-   * static token with no adapter still happens: `_fetchWithRetry` calls this
-   * same method again on the first 401, gets the same no-op, retries once
-   * with the same (still-expired) token, gets 401 again, and — because H11's
-   * "one retry" budget is now used up — throws `HTTP 401 (non-retriable)`
-   * out of `fetchTransactions()`. That is the loud failure; it just isn't
-   * raised from inside `authenticate()` itself.
+   * would be unusable — the orchestrator would crash before ever making a
+   * request. The actual visible failure for a truly expired static token
+   * with no adapter still happens: `_fetchWithRetry` calls this same method
+   * again on the first 401, gets the same no-op, retries once with the same
+   * (still-expired) token, gets 401 again, and — because H11's "one retry"
+   * budget is now used up — throws `HTTP 401 (non-retriable)` out of
+   * `fetchTransactions()`. That is the loud failure; it just isn't raised
+   * from inside `authenticate()` itself.
    */
   async authenticate() {
     if (!this.loginAdapter) {
       this.log.warn(
         'ArgenBet: no login adapter configured — relying on the static ARGENBET_PLAYER_TOKEN as-is. ' +
         'It cannot be refreshed automatically; if requests start failing with a persistent 401, rotate ' +
-        'it by hand (the real login endpoint is not captured yet, see the TODO on this method).'
+        'it by hand or configure ARGENBET_ADMIN_USER and ARGENBET_ADMIN_PASSWORD for automatic login.'
       )
       return
     }
 
     // Same shape as GanamosConnector's loginAdapter contract: the adapter
     // needs the actual credentials to log in with, not just "please log in
-    // somehow" — config.loginUrl (still null until the real endpoint is
-    // captured, see the TODO above) and ARGENBET_ADMIN_USER/_PASSWORD, read
+    // somehow" — config.loginUrl and ARGENBET_ADMIN_USER/_PASSWORD, read
     // fresh from env on every call so a rotated credential takes effect on
-    // the next authenticate() without restarting the process.
+    // the next authenticate() without restarting the process. The username
+    // is trimmed (copy/paste whitespace is a real risk), the password is
+    // NOT — a password can legitimately contain leading/trailing
+    // whitespace, and silently stripping it would send a different
+    // credential than the one actually configured.
     const adminUser     = process.env[this.config.adminUserEnvVar]?.trim()
-    const adminPassword = process.env[this.config.adminPasswordEnvVar]?.trim()
+    const adminPassword = process.env[this.config.adminPasswordEnvVar]
     if (!adminUser || !adminPassword) {
       throw new Error(
         `ArgenBet: a loginAdapter is configured but ${this.config.adminUserEnvVar}/${this.config.adminPasswordEnvVar} ` +
@@ -234,7 +242,7 @@ class ArgenBetConnector extends BaseCasinoConnector {
       const body = await res.json()
       const batch = extractBatch(body)
 
-      // We requested limit=50; anything above that means the API ignored our
+      // We requested limit=30; anything above that means the API ignored our
       // param or something is badly wrong upstream. Our "batch < limit ends
       // pagination" rule (H8/plan §3, no `total` field) depends on `limit`
       // being exactly what we asked for — silently accepting a bigger page
@@ -347,30 +355,39 @@ class ArgenBetConnector extends BaseCasinoConnector {
         throw new Error(`ArgenBet: transaction id=${source_id} for player "${username}" has an unparsable createdAt: ${JSON.stringify(item.createdAt)}`)
       }
 
-      // D3: pesos con centavos, sin redondear. `null`/`''`/non-finite amounts
+      // D3 (superseded 2026-09-22, user-approved override of the original
+      // no-rounding rule): `monto` is the magnitude rounded HALF_UP to 2
+      // decimals — operational totals must stay compatible with the Excel
+      // importer's own NUMERIC(20,2) convention (src/casino-import/excel.js
+      // `amount()`). Live reads confirmed up to 5 fractional digits from
+      // this API; the EXACT original decimal (sign included, whatever its
+      // precision) is never discarded — it is kept verbatim in
+      // `raw_detalles.amount_original`. Rounding never touches JS float
+      // arithmetic: `parseArgenAmount` works on the exact decimal string via
+      // BigInt, so e.g. "1.005" -> cents 101 (-> "1.01"), not the 100 a naive
+      // `(1.005).toFixed(2)` would produce because 1.005 isn't exactly
+      // representable as a binary double. `null`/`''`/non-finite amounts
       // must never silently become 0 — that would fabricate a fake
-      // zero-value transaction. Reuses the Excel importer's own decimal
-      // validator (src/casino-import/excel.js `amount()`) so a value with
-      // more than 2 decimal places (which should never happen upstream, but
-      // would otherwise get silently rounded by `toFixed(2)`) fails loudly
-      // instead of quietly losing precision.
+      // zero-value transaction.
       if (item.amount == null || item.amount === '') {
         throw new Error(`ArgenBet: transaction id=${source_id} for player "${username}" has no amount`)
       }
-      // Strict on purpose (same rule as GanamosConnector.parseStrictAmount):
-      // plain `Number(item.amount)` alone would accept `true` (-> 1), a
-      // whitespace-only string (-> 0, fabricating a fake zero-value
-      // transaction instead of erroring), exponent notation, or more than 2
-      // decimal places — quietly corrupting a monto before validateAmount
-      // ever sees it.
-      const parsedAmount = parseStrictAmount(item.amount)
+      // Strict grammar on purpose (same spirit as GanamosConnector's own
+      // parseStrictAmount): rejects booleans, whitespace/junk strings and
+      // exponent notation outright — never routed through plain `Number()`
+      // first, which would otherwise coerce `true` -> 1 or silently accept
+      // `"1e3"`.
+      const parsedAmount = parseArgenAmount(item.amount)
       if (parsedAmount === null) {
         throw new Error(`ArgenBet: transaction id=${source_id} for player "${username}" has a non-numeric amount: ${JSON.stringify(item.amount)}`)
       }
-      const absAmount = Math.abs(parsedAmount)
       let monto
       try {
-        monto = validateAmount(absAmount)
+        const exactMonto = centsToAmountString(parsedAmount.cents)
+        monto = validateAmount(exactMonto)
+        // The legacy importer uses Number internally. Reject its rare
+        // large-value cent drift instead of persisting a different amount.
+        if (monto !== exactMonto) throw new Error('amount cannot round-trip through the importer without precision loss')
       } catch (e) {
         throw new Error(`ArgenBet: transaction id=${source_id} for player "${username}" has an invalid amount (${e.message}): ${JSON.stringify(item.amount)}`)
       }
@@ -388,7 +405,14 @@ class ArgenBetConnector extends BaseCasinoConnector {
         monto,
         fecha,
         fecha_hora_utc,
-        raw_detalles:   item.operation ? String(item.operation) : tipo,
+        // JSON (not a bare operation string) on purpose: this is the only
+        // place the EXACT original amount survives once `monto` has been
+        // rounded — losing it here would make the rounding irreversible.
+        raw_detalles: JSON.stringify({
+          operation:        item.operation ? String(item.operation) : tipo,
+          amount_original:  parsedAmount.original,
+          rounding_policy:  'HALF_UP_2DP',
+        }),
       })
     }
 
@@ -423,22 +447,60 @@ class ArgenBetConnector extends BaseCasinoConnector {
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
+// Bounded to 15 digits either side of the point: comfortably inside
+// Number.MAX_SAFE_INTEGER territory once turned into cents, and short enough
+// to reject pathological input outright instead of building an arbitrarily
+// large BigInt from it. No exponent, no whitespace, no thousands separator.
+const ARGEN_AMOUNT_PATTERN = /^([+-]?)(\d{1,15})(?:\.(\d{1,15}))?$/
+
 /**
- * Strict amount parser — same rule as GanamosConnector's own
- * `parseStrictAmount` (kept as a small local copy rather than a shared
- * export: both connectors' `normalizeTransactions` call it inline and a
- * shared module would be one more indirection for a 6-line regex). Accepts a
- * finite JS number as-is, or a string that is exactly an optionally-signed
- * decimal with at most 2 fractional digits — never routed through `Number()`
- * before the regex validates its shape. Returns `null` for anything else,
- * including booleans, objects, whitespace-only strings, NaN/Infinity.
+ * Exact-decimal amount parser for ArgenBet. Unlike GanamosConnector's
+ * `parseStrictAmount` (still limited to <=2 fractional digits, unaffected by
+ * this change), this API has been confirmed live to return up to 5 — so
+ * this accepts up to 15 fractional digits and rounds HALF_UP to 2 decimals,
+ * entirely in BigInt/string arithmetic, never through `Number()` math.
+ * `typeof value === 'number'` is turned into a string via `String(value)`
+ * first: Node's number-to-string conversion always produces the *shortest*
+ * decimal string that round-trips to the exact same double, which for any
+ * ordinary decimal literal (as opposed to the result of prior float
+ * arithmetic) reconstructs the intended digits exactly — e.g.
+ * `String(1.005) === '1.005'`, `String(41810.80969) === '41810.80969'`.
+ * Returns `null` for anything that isn't exactly sign+digits(.digits):
+ * booleans, objects, NaN/Infinity, whitespace, exponent notation, or a
+ * magnitude whose rounded cents would exceed Number.MAX_SAFE_INTEGER.
  */
-function parseStrictAmount(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!/^[+-]?\d+(\.\d{1,2})?$/.test(trimmed)) return null
-  return Number(trimmed)
+function parseArgenAmount(value) {
+  let str
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null
+    str = String(value)
+  } else if (typeof value === 'string') {
+    str = value
+  } else {
+    return null
+  }
+
+  const match = ARGEN_AMOUNT_PATTERN.exec(str)
+  if (!match) return null
+  const [, , intPart, fracPart = ''] = match // sign lives in `original` verbatim, never re-derived here
+
+  // HALF_UP_2DP: with an exact decimal string (never a binary float), the
+  // single first-discarded digit fully determines whether the discarded
+  // remainder is >= 0.5 in the last kept place — 0.4999...9 < 0.5 and
+  // 0.5000...0 >= 0.5 regardless of any digits further right, so nothing
+  // beyond fracPart[2] needs inspecting.
+  const kept = fracPart.slice(0, 2).padEnd(2, '0')
+  let cents = BigInt(intPart + kept)
+  if (fracPart.length > 2 && fracPart.charCodeAt(2) >= 0x35 /* '5' */) cents += 1n
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null
+
+  return { cents, original: str }
+}
+
+/** Formats non-negative BigInt cents as a fixed `"N.NN"` decimal string. */
+function centsToAmountString(cents) {
+  const digits = cents.toString().padStart(3, '0')
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`
 }
 
 function buildUrl(baseUrl, endpoint, agentUserId, dateFrom, dateTo, offset) {

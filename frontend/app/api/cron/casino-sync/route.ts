@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'crypto'
 import { spawn } from 'child_process'
 import path from 'path'
+import { isCasinoSyncPaused, CASINO_SYNC_PAUSED_CODE, CASINO_SYNC_PAUSED_MESSAGE } from '@/lib/casino-maintenance'
 
 const CHILD_TIMEOUT_MS = 9 * 60 * 1000 // 9 min — under n8n's 10-min node timeout (WF-030), so a timeout here is reported cleanly instead of racing n8n's own cutoff
 const STDOUT_BUFFER_LIMIT = 256 * 1024 // pipeline-diario.js can log a lot for a large historical run — never buffer unbounded
@@ -11,7 +12,7 @@ const STDOUT_BUFFER_LIMIT = 256 * 1024 // pipeline-diario.js can log a lot for a
  *
  * Fase 4 (D4, "un solo mecanismo de disparo"): el ÚNICO trigger programado de
  * las 4 sincronizaciones de casino. `n8n/workflow-specs/WF-030-Casino-Daily-Sync.json`
- * llama a este endpoint cada 15 minutos — no llama a
+ * llama a este endpoint a diario a las 04:00 de Argentina — no llama a
  * `POST /api/dashboard/casino/sync`, que queda reservado exclusivamente para
  * el botón manual del dashboard. Ambas rutas terminan sincronizando a través
  * del mismo advisory lock por plataforma (scripts/lib/casino-sync-orchestrator.js),
@@ -47,6 +48,12 @@ export async function POST(req: NextRequest) {
   const provided = req.headers.get('x-cron-secret') ?? ''
   if (!safeEqual(provided, secret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  if (isCasinoSyncPaused()) {
+    return NextResponse.json({
+      ok: false, code: CASINO_SYNC_PAUSED_CODE, error: CASINO_SYNC_PAUSED_MESSAGE,
+    }, { status: 503 })
   }
 
   if (!process.env.DATABASE_URL) {
@@ -90,7 +97,6 @@ export async function POST(req: NextRequest) {
 function runPipelineChild(script: string): Promise<{ code: number | null; stdout: string; spawnError: string | null; timedOut: boolean }> {
   return new Promise((resolve) => {
     let buffered = ''
-    let truncated = false
     let settled = false
 
     const child = spawn(process.execPath, [script, '--json'], {
@@ -99,13 +105,11 @@ function runPipelineChild(script: string): Promise<{ code: number | null; stdout
     })
 
     child.stdout?.on('data', (d: Buffer) => {
-      if (truncated) return
       buffered += d.toString()
       if (buffered.length > STDOUT_BUFFER_LIMIT) {
         // Keep only the tail — the JSON marker line is always LAST, and a
         // runaway historical run's human logs are not worth holding in memory.
         buffered = buffered.slice(-STDOUT_BUFFER_LIMIT)
-        truncated = true
       }
     })
 

@@ -43,7 +43,51 @@ function createConnector(platformName, pool) {
     throw err
   }
 
-  return new ConnectorClass(config, pool)
+  const loginAdapter = _createDefaultLoginAdapter(config)
+
+  return new ConnectorClass(config, pool, loginAdapter)
+}
+
+/**
+ * Default (production) loginAdapter wiring, per connector type.
+ * ArgenBet's `ArgenBetLoginAdapter` and Ganamos' `GanamosLoginAdapter` are
+ * both built from public evidence. Argenbet signin/refresh were live-validated;
+ * Ganamos is pending live validation. Wiring preserves the pre-existing, still-
+ * required modes for both connectors:
+ *   - explicitly-injected fake adapters (tests call `new ArgenBetConnector(...)`
+ *     / `new GanamosConnector(...)` directly, bypassing this factory entirely).
+ *   - ArgenBet's static token when admin credentials are absent; Ganamos'
+ *     per-agent static cookie takes precedence over the wired adapter:
+ *     GANAMOS_<AGENTE>_SESSION_COOKIE (checked inside GanamosConnector
+ *     itself, per agent, before it ever calls into a wired adapter — see
+ *     GanamosConnector._loginAgent).
+ * ArgenBet only wires its adapter when both admin credentials are configured
+ * (its login is connector-wide, one shared token) — without them,
+ * `loginAdapter` stays `null` exactly as before this wiring existed. Ganamos'
+ * login is per-agent (GanamosConnector resolves its own per-agent
+ * credentials/session-cookie precedence internally), so its adapter is always
+ * wired: an agent with neither a session cookie nor a user/password pair
+ * still fails the same way it always has (GanamosConnector._loginAgent's own
+ * "missing credentials" error), never by reaching into this adapter.
+ */
+function _createDefaultLoginAdapter(config) {
+  if (config.type === 'argenbet') {
+    const adminUser     = process.env[config.adminUserEnvVar]?.trim()
+    const adminPassword = process.env[config.adminPasswordEnvVar]
+    if (!adminUser || !adminPassword) return null
+
+    const { ArgenBetLoginAdapter } = require('./argenbet/ArgenBetLoginAdapter')
+    const baseUrl = (process.env[config.baseUrlEnvVar] || config.baseUrl).trim()
+    return new ArgenBetLoginAdapter({ baseUrl })
+  }
+
+  if (config.type === 'ganamos') {
+    const { GanamosLoginAdapter } = require('./ganamos/GanamosLoginAdapter')
+    const baseUrl = (process.env[config.baseUrlEnvVar] || config.baseUrl).trim()
+    return new GanamosLoginAdapter({ baseUrl })
+  }
+
+  return null
 }
 
 /**

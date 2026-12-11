@@ -35,13 +35,31 @@ function req(headers: Record<string, string> = {}) {
 
 describe('POST /api/cron/casino-sync', () => {
   beforeEach(() => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', '')
     spawnMock.mockReset()
     process.env.CRON_SECRET = 'top-secret'
     process.env.DATABASE_URL = 'postgres://x'
   })
   afterEach(() => {
+    vi.unstubAllEnvs()
     delete process.env.CRON_SECRET
     delete process.env.DATABASE_URL
+  })
+
+  it.each(['1', ' TRUE ', 'off'])('blocks maintenance (%s) without starting the pipeline', async (value) => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', value)
+    delete process.env.DATABASE_URL
+    const res = await POST(req({ 'x-cron-secret': 'top-secret' }))
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'CASINO_SYNC_PAUSED' })
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('still checks the cron secret while maintenance is active', async () => {
+    vi.stubEnv('CASINO_SYNC_PAUSED', 'true')
+    const res = await POST(req({ 'x-cron-secret': 'wrong' }))
+    expect(res.status).toBe(401)
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 
   it('503s when CRON_SECRET is not configured on the server, never runs the pipeline', async () => {
@@ -93,6 +111,20 @@ describe('POST /api/cron/casino-sync', () => {
     expect(res.status).toBe(207)
     expect(body.ok).toBe(false)
     expect(body.platformSummaries[0].error).toContain('HTTP 401')
+  })
+
+  it.each([true, false])('preserves the final result after large logs (ok=%s)', async (ok) => {
+    const child = makeFakeChild()
+    spawnMock.mockReturnValue(child)
+    const resPromise = POST(req({ 'x-cron-secret': 'top-secret' }))
+    child.stdout.push('x'.repeat(300 * 1024) + '\n')
+    child.stdout.push('more logs\nPIPELINE_RES')
+    child.stdout.push(`ULT_JSON:${JSON.stringify({ ok, platformSummaries: [{ platform: 'ganamos', status: ok ? 'ok' : 'error' }] })}\n`)
+    child.stdout.push(null)
+    setImmediate(() => child.emit('close', ok ? 0 : 1))
+    const res = await resPromise
+    expect(res.status).toBe(ok ? 200 : 207)
+    expect(await res.json()).toMatchObject({ ok, platformSummaries: [{ platform: 'ganamos', status: ok ? 'ok' : 'error' }] })
   })
 
   it('never reports success when the child process itself fails to spawn (ENOENT)', async () => {

@@ -8,7 +8,7 @@ function makeClient({ locked = true, failUnlock = false } = {}) {
       if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked }] }
       if (sql.includes('pg_advisory_unlock')) {
         if (failUnlock) throw new Error('unlock failed')
-        return { rows: [{}] }
+        return { rows: [{ unlocked: true }] }
       }
       throw new Error(`unexpected query: ${sql}`)
     }),
@@ -53,7 +53,7 @@ describe('acquirePlatformLock', () => {
     expect(client.release).toHaveBeenCalledWith(expect.any(Error)) // destroyed, not clean
   })
 
-  it('release() is idempotent — calling it twice only unlocks once', async () => {
+  it('release() is idempotent — calling it twice only unlocks each held key once', async () => {
     const client = makeClient({ locked: true })
     const pool = makePool(client)
 
@@ -62,7 +62,7 @@ describe('acquirePlatformLock', () => {
     await lock.release()
 
     const unlockCalls = client.query.mock.calls.filter(([sql]) => sql.includes('pg_advisory_unlock'))
-    expect(unlockCalls).toHaveLength(1)
+    expect(unlockCalls).toHaveLength(2)
   })
 
   it('two different platforms use different lock keys (never contend with each other)', async () => {

@@ -1,3 +1,5 @@
+// These flow tests exercise the in-memory limiter independently of local services.
+vi.hoisted(() => { delete process.env.REDIS_URL })
 // @vitest-environment node
 /**
  * Flujo E2E 1 — Rate limiting conducido por requests HTTP reales.

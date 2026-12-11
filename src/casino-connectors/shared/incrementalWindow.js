@@ -28,7 +28,7 @@ const { utcToLocalDate, addOneDay, DEFAULT_OFFSET_HOURS } = require('./dateHelpe
  * revisited. The same shape hits an explicit chunked historical run: if chunk
  * N fails, chunk N+1 must not run for that agent (orchestrator's job), but a
  * LATER `--auto` run still needs to know chunk N's range was never fully
- * resolved. `casino_sync_runs` (migration 128) already records `range_desde`/
+ * resolved. `casino_sync_attempts` (migration 128) already records `range_desde`/
  * `range_hasta` for every attempt (`_insertRunRow`/`_finishRunRow` in
  * `scripts/lib/casino-sync-orchestrator.js`) — this module reads that history
  * back (`_findRecoveryDesde`) instead of ignoring it: the earliest `failed`
@@ -153,7 +153,7 @@ async function resolveIncrementalRange(pool, platform, agente, opts = {}) {
  * last day that happened to have activity, re-walking every zero-tx day in
  * between on every single run forever. The anchor is instead the MOST RECENT
  * of: the last day with a committed transaction, or the `range_hasta` of the
- * last `casino_sync_runs` row with `status='ok'` for this agent (recorded
+ * last `casino_sync_attempts` row with `status='ok'` for this agent (recorded
  * regardless of whether that run inserted any transactions) — then, same as
  * before, an unresolved earlier `failed` run's day can pull the anchor
  * BACKWARD to recover a gap neither of those two signals alone would show
@@ -174,7 +174,7 @@ async function _resolveGanamosRange(pool, agente, now, log) {
 
   // A platform-level failure (connector construction/authenticate() blew up
   // BEFORE any agent's own attempt was even recorded — `agente IS NULL` in
-  // casino_sync_runs, see runOrchestrator()) leaves NO per-agent row at all
+  // casino_sync_attempts, see runOrchestrator()) leaves NO per-agent row at all
   // for that day, so `runRows` alone is blind to it: an agent with zero prior
   // history would otherwise fall through to "today only" even though the
   // whole platform demonstrably never even tried that agent on that day.
@@ -274,7 +274,7 @@ const OFFSET_MS           = DEFAULT_OFFSET_HOURS * 3_600_000
 
 /**
  * Reads the recovery-relevant history for `(platform, agente)` back out of
- * `casino_sync_runs` — every `failed` or `ok` row that recorded a range
+ * `casino_sync_attempts` — every `failed` or `ok` row that recorded a range
  * (platform-level, agente=NULL rows are never returned here; neither are
  * `running`/`skipped` rows, which carry no completed-range information worth
  * comparing). Ordered oldest-first so `_earliestUnresolvedFailureDesde` can
@@ -284,7 +284,7 @@ const OFFSET_MS           = DEFAULT_OFFSET_HOURS * 3_600_000
  */
 async function _fetchSyncRunRows(pool, platform, agente) {
   const { rows } = await pool.query(
-    `SELECT status, range_desde, range_hasta, started_at FROM casino_sync_runs
+    `SELECT status, range_desde, range_hasta, started_at FROM casino_sync_attempts
      WHERE platform = $1 AND agente = $2 AND status IN ('failed', 'ok')
        AND range_desde IS NOT NULL AND range_hasta IS NOT NULL
      ORDER BY started_at ASC`,
@@ -307,7 +307,7 @@ async function _fetchSyncRunRows(pool, platform, agente) {
  */
 async function _findPlatformFailures(pool, platform) {
   const { rows } = await pool.query(
-    `SELECT started_at FROM casino_sync_runs
+    `SELECT started_at FROM casino_sync_attempts
      WHERE platform = $1 AND agente IS NULL AND status = 'failed'
      ORDER BY started_at ASC`,
     [platform],
@@ -367,7 +367,7 @@ function _latestOkHastaDay(rows) {
 }
 
 /**
- * Converts a `casino_sync_runs.range_desde`/`range_hasta` value into the
+ * Converts a `casino_sync_attempts.range_desde`/`range_hasta` value into the
  * Argentina-local calendar day it falls on, for Ganamos' day-granularity
  * anchor logic. A plain `YYYY-MM-DD` value (what Ganamos itself always
  * records) is already a calendar day and is returned as-is — no conversion,
@@ -409,7 +409,7 @@ function _maxYmd(a, b) {
 }
 
 /**
- * Converts a `casino_sync_runs.range_desde`/`range_hasta` pair into a
+ * Converts a `casino_sync_attempts.range_desde`/`range_hasta` pair into a
  * comparable `[fromMs, toMs)` instant interval, regardless of whether the
  * platform recorded plain `YYYY-MM-DD` calendar days (Ganamos) or exact ISO
  * timestamps (Zeus/Bet30/Argenbet) — a day-based range is interpreted as the

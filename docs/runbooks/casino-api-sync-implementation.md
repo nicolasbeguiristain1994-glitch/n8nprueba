@@ -177,9 +177,12 @@ incluido — ver "Verificación" más abajo para el conteo exacto. Ganamos sigue
   que faltaba en `platforms.config.json` ya está agregado). Auth Bearer JWT
   únicamente — sin `X-Api-Key` (a diferencia de Zeus/Bet30); se quitó
   `apiKeyEnvVar` del config de argenbet porque nada lo lee.
-- Paginación por `offset`, `limit` FIJO en 50 (constante, no configurable —
-  la API devuelve HTTP 400 por encima de eso). Un batch más chico que 50
-  termina la paginación; un batch **más grande** que 50 (la API ignorando el
+- Paginación por `offset`, `limit` FIJO en 30 (constante, no configurable —
+  la API devuelve HTTP 400 por encima de eso; confirmado en vivo el
+  2026-09-22 contra adminroyal — `limit=50` ahora responde 400 BAD_REQUEST
+  "limit: Too big: expected number to be <=30". El plan original hablaba de
+  50; ese valor quedó superado por esta evidencia). Un batch más chico que 30
+  termina la paginación; un batch **más grande** que 30 (la API ignorando el
   parámetro) hace throw en vez de asumir que todo sigue bien. Tope de
   páginas (`config.maxPages`, entero positivo validado en el constructor) —
   si se supera, throw, nunca un resultado parcial silencioso.
@@ -396,7 +399,7 @@ la API real, solo contra fixtures/mocks.
 - `checkStaleSync(agentUsername, lastSuccessfulSyncAt, now)`: primitiva de
   warning cuando el último sync exitoso de un agente supera 7 días (el
   detalle upstream solo se retiene ~60 días). Toma el timestamp como
-  argumento en vez de consultar nada — `casino_sync_runs` (fase 4) todavía no
+  argumento en vez de consultar nada — `casino_sync_attempts` (fase 4) todavía no
   existe; fase 4 la conecta a datos reales sin tocar este archivo.
 - `platforms.config.json`: agregado `agentIds` (los 6 confirmados), `loginUrl:
   null` (TODO), `maxPages: 200`; se quitaron `apiKeyEnvVar`/`playerTokenEnvVar`/
@@ -511,7 +514,7 @@ qué falta cerrar, y el orden de migraciones.
    le pasaba a un backfill histórico chunked: si el chunk N fallaba, nada
    impedía que el chunk N+1 corriera igual, ni que un `--auto` posterior
    ignorara el hueco. `resolveIncrementalRange()` ahora SÍ usa
-   `casino_sync_runs` (migración 128) como checkpoint de recuperación:
+   `casino_sync_attempts` (migración 128) como checkpoint de recuperación:
    `_earliestUnresolvedFailureDesde()` busca la corrida `failed` más antigua
    para ese `(platform, agente)` cuyo rango NO esté completamente contenido
    dentro de una corrida `ok` POSTERIOR, y ensancha `desde` hacia atrás hasta
@@ -521,7 +524,7 @@ qué falta cerrar, y el orden de migraciones.
    correr chunks posteriores para un agente una vez que uno falla (antes
    seguía intentando los siguientes chunks igual), y adjunta el conteo real de
    transacciones insertadas (`err.insertedTxCount`, ver
-   `BaseCasinoConnector.syncAgent()`) a la fila `failed` de `casino_sync_runs`
+   `BaseCasinoConnector.syncAgent()`) a la fila `failed` de `casino_sync_attempts`
    en vez de dejarla en `null`. Ganamos tiene su propia variante: el ancla de
    recuperación no es sólo `MAX(fecha)` sobre `casino_transactions` (que un día
    sin transacciones deja intacto, aunque ese día se haya sincronizado bien)
@@ -554,17 +557,17 @@ qué falta cerrar, y el orden de migraciones.
    (pool/createConnector/clock inyectables, sin leer `.env` ni conectar al
    importar). `runOrchestrator()`: toma el lock → si ya está tomado, sale
    limpio (`skipped:true, ok:true`) y opcionalmente deja un registro
-   `status='skipped'` en `casino_sync_runs` que NUNCA tapa el último éxito/error
+   `status='skipped'` en `casino_sync_attempts` que NUNCA tapa el último éxito/error
    real (ver `sync-status` más abajo) → construye el conector y autentica
    (fallo acá se registra como corrida `agente=NULL` fallida, nunca un crash
-   silencioso) → por cada agente, registra `running` en `casino_sync_runs`
+   silencioso) → por cada agente, registra `running` en `casino_sync_attempts`
    ANTES de llamar `syncAgent()`, y `ok`/`failed` en el mismo lugar al
    terminar (try/catch, nunca un `finally` que pueda dejar una fila en
    `running` para siempre salvo crash real del proceso) → libera el lock
    siempre (`finally`). Usado tanto por `scripts/sync-casino-players-live.js`
    (CLI, ahora un wrapper delgado con guard `require.main === module`) como
    por `scripts/pipeline-diario.js` (in-process, las 4 plataformas).
-5. **`db/migrations/128_casino_sync_runs.sql`** — tabla `casino_sync_runs`
+5. **`db/migrations/128_casino_sync_attempts.sql`** — tabla `casino_sync_attempts`
    (`platform`, `agente` nullable, `started_at`, `finished_at`, `status`
    `running|ok|failed|skipped`, `tx_inserted`, `range_desde`/`range_hasta`,
    `error` ya sanitizado). Si no existe, el orquestador falla fuerte con un
@@ -602,7 +605,7 @@ qué falta cerrar, y el orden de migraciones.
 9. **`frontend/app/api/dashboard/casino/sync-status/route.ts`** (nuevo) —
    `GET`, protegido por `checkPermission(dashboard, read)`. Expone el último
    estado real (`ok`/`failed`/`running`) por `(platform, agente)` desde
-   `casino_sync_runs`, excluyendo `skipped` del cálculo de "último estado
+   `casino_sync_attempts`, excluyendo `skipped` del cálculo de "último estado
    real" (un skip nunca debe tapar el último éxito/error genuino) pero
    exponiéndolo aparte como `lastSkipAt`. El dashboard consume este endpoint desde `CasinoSyncStatusBar.tsx`,
    muestra errores de plataforma y agentes sin historial, y se actualiza
@@ -651,7 +654,7 @@ commitear:
    ("abandoned").
 6. **`GanamosConnector.checkStaleSync()` nunca se llamaba** — corregido:
    el orquestador consulta el último `finished_at` con `status='ok'` de
-   `casino_sync_runs` para ese agente y se lo pasa.
+   `casino_sync_attempts` para ese agente y se lo pasa.
 7. **Validación de entradas ausente** — `chunkDays`/`concurrency`
    inválidos se clampeaban en silencio a 1; un rango `desde > hasta` en
    `_buildDateChunks` devolvía `[]` (que el caller reportaba como `ok:true`
@@ -671,7 +674,7 @@ commitear:
     inyectables (default: las implementaciones reales).
 11. **Un fallo de `getConfigAgents()` sólo vivía en el summary en memoria** —
     corregido: se persiste vía `recordPlatformFailure()` en
-    `casino_sync_runs` antes de seguir con las demás plataformas.
+    `casino_sync_attempts` antes de seguir con las demás plataformas.
 12. **El endpoint de cron confiaba en el JSON del hijo sin cruzarlo con el
     código de salida real** — un summary con `ok:true` pero código != 0 (o
     `null` por señal) se habría reportado como éxito. Corregido: `ok` exige
@@ -728,7 +731,7 @@ frontend (antes 835). `npx tsc --noEmit --incremental false` sin errores.
 1. `126_casino_excel_import.sql`, si aún no está aplicada: es requisito
    previo de la 127. No volver a aplicarla después de 127.
 2. `127_casino_players_platform_identity.sql` (fase 1), después de 126.
-3. **`128_casino_sync_runs.sql` (esta fase)** — requerida por
+3. **`128_casino_sync_attempts.sql` (esta fase)** — requerida por
    `scripts/lib/casino-sync-orchestrator.js` antes de correr cualquier sync
    de fase 4 (CLI, pipeline o los endpoints nuevos). Sin ella, el
    orquestador falla fuerte con un mensaje explícito en vez de correr sin
@@ -758,7 +761,7 @@ frontend (antes 835). `npx tsc --noEmit --incremental false` sin errores.
   idénticas seguidas con `txInserted=0` desde la segunda, segunda corrida
   concurrente skip limpio sin tocar el conector, lock liberado incluso ante
   error (permite una corrida siguiente), error explícito si
-  `casino_sync_runs` no existe, modo `--auto` resolviendo ventana por agente.
+  `casino_sync_attempts` no existe, modo `--auto` resolviendo ventana por agente.
 - `tests/pipeline-diario.test.js` — las 4 plataformas en el resumen, una
   plataforma cayéndose no frena a las demás, fallo por-agente reportado
   (nunca "ok" con un agente roto adentro), skip reportado como `'skip'` (ni
@@ -808,7 +811,7 @@ flujo de auth "validado"), igual que se hizo para Argenbet en fase 2.
 ### Cierre de integración
 
 - El botón manual registra fallos de configuración y de arranque en
-  `casino_sync_runs`. Los rechazos de permisos o entradas inválidas no
+  `casino_sync_attempts`. Los rechazos de permisos o entradas inválidas no
   crean corridas. Una solicitud aceptada devuelve HTTP 202 y remite al
   estado de sincronización; no promete un éxito anticipado.
 - Zeus/Bet30 ahora leen el cliente OAuth de `*_LOGIN_CLIENT_ID` y

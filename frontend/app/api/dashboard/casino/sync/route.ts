@@ -4,6 +4,7 @@ import { isValidSyncPlatform, getAgentsForPlatform } from '@/lib/casino-agents'
 import { query } from '@/lib/db'
 import { spawn, type ChildProcess } from 'child_process'
 import path from 'path'
+import { isCasinoSyncPaused, CASINO_SYNC_PAUSED_CODE, CASINO_SYNC_PAUSED_MESSAGE } from '@/lib/casino-maintenance'
 
 /**
  * POST /api/dashboard/casino/sync
@@ -21,7 +22,7 @@ import path from 'path'
  *
  * Fase 4: este endpoint queda EXCLUSIVAMENTE para el botón manual del
  * dashboard (una plataforma, bajo demanda). El disparador programado es
- * `POST /api/cron/casino-sync` (n8n WF-030, cada 15 min, las 4 plataformas) —
+ * `POST /api/cron/casino-sync` (n8n WF-030, diario 04:00 Argentina, las 4 plataformas) —
  * no agregar ningún otro cron/scheduled trigger contra esta ruta. Ambas
  * comparten el mismo advisory lock por plataforma
  * (`src/casino-connectors/shared/platformLock.js`), así que no pueden
@@ -34,22 +35,19 @@ import path from 'path'
  *   ZEUS_API_KEY  +  ZEUS_ADMIN_USER + ZEUS_ADMIN_PASSWORD    (auto-login, preferido)
  *   BET30_API_KEY +  BET30_PLAYER_TOKEN                       (token estático)
  *   BET30_API_KEY +  BET30_ADMIN_USER + BET30_ADMIN_PASSWORD  (auto-login, preferido)
- *   ARGENBET_PLAYER_TOKEN                                     (token estático temporal —
- *     el endpoint de login todavía no está confirmado, ver plan H10/§Fase 2)
- *   ARGENBET_ADMIN_USER + ARGENBET_ADMIN_PASSWORD             (auto-login — TODO, no inventado)
+ *   ARGENBET_PLAYER_TOKEN                                     (token estático temporal)
+ *   ARGENBET_ADMIN_USER + ARGENBET_ADMIN_PASSWORD             (auto-login y renovación)
  *   GANAMOS_<AGENTE>_SESSION_COOKIE                            (por agente, atajo de desarrollo —
- *     el login real todavía no está confirmado, ver GanamosConnector._loginAgent() y plan Fase 3)
+ *     alternativa al login automático por agente)
  *   GANAMOS_<AGENTE>_USER + GANAMOS_<AGENTE>_PASSWORD         (por agente — Ganamos no tiene
  *     un token único: cada agente tiene su propia sesión, ver plan Fase 3. Alcanza con al
- *     menos un agente configurado para habilitar el botón manual. Sin un loginAdapter real
- *     inyectado, este par por sí solo todavía no alcanza para sincronizar ese agente.)
+ *     menos un agente configurado para habilitar el botón manual.)
  *   DATABASE_URL ya debe estar configurado
  *
  * NOTA: los 4 conectores (Zeus/Bet30/Argenbet/Ganamos) ya están implementados (fase 1-3 del
- * plan). El login HTTP real de Argenbet y Ganamos sigue sin confirmar — con solo credenciales
- * de usuario/contraseña y sin un loginAdapter inyectado, ese agente/plataforma falla de forma
- * visible en el log del proceso hijo al primer intento de login, nunca como un 500 silencioso
- * ni bloqueando a otras plataformas o agentes.
+ * plan). Argenbet tiene un adaptador de login basado en el cliente público, pendiente de
+ * validación de sincronización real. Ganamos tiene un adaptador por agente pendiente de
+ * validación real. Los errores de login quedan visibles sin bloquear otros agentes.
  */
 
 type SyncPlatform = 'zeus' | 'bet30' | 'ganamos' | 'argenbet'
@@ -72,16 +70,14 @@ function checkArgenbetCredentials() {
   const adminPass = process.env.ARGENBET_ADMIN_PASSWORD
   return {
     ok:   !!token || !!(adminUser && adminPass),
-    hint: 'Configurar ARGENBET_PLAYER_TOKEN (temporal). ARGENBET_ADMIN_USER + ARGENBET_ADMIN_PASSWORD requieren un adaptador de login: el contrato real todavía está pendiente.',
+    hint: 'Configurar ARGENBET_ADMIN_USER + ARGENBET_ADMIN_PASSWORD para inicio de sesión automático, o ARGENBET_PLAYER_TOKEN como alternativa temporal.',
   }
 }
 
 // Una sesión (cookie) por agente, no un token de plataforma — ver plan Fase 3
 // y GanamosConnector. GANAMOS_<AGENTE>_SESSION_COOKIE es el atajo temporal de
-// desarrollo (sin login real capturado todavía); USER+PASSWORD requiere un
-// loginAdapter inyectado que hoy no existe en producción, pero se acepta acá
-// igual porque GanamosConnector es quien decide en el momento del sync si
-// puede usarlo — este check solo habilita el botón manual.
+// desarrollo; USER+PASSWORD utiliza el adaptador de login por agente.
+// Este check solo habilita el botón manual; el login se realiza en el proceso hijo.
 function checkGanamosCredentials() {
   const configurados = getAgentsForPlatform('ganamos').filter(agente => {
     const key = agente.toUpperCase()
@@ -90,7 +86,7 @@ function checkGanamosCredentials() {
   })
   return {
     ok:   configurados.length > 0,
-    hint: 'Configurar GANAMOS_<AGENTE>_SESSION_COOKIE para al menos un agente (temporal). GANAMOS_<AGENTE>_USER + GANAMOS_<AGENTE>_PASSWORD requieren un adaptador de login: el contrato real todavía está pendiente.',
+    hint: 'Configurar GANAMOS_<AGENTE>_USER + GANAMOS_<AGENTE>_PASSWORD para al menos un agente, o GANAMOS_<AGENTE>_SESSION_COOKIE como alternativa temporal.',
   }
 }
 
@@ -105,7 +101,7 @@ function checkCredentials(platform: SyncPlatform): { ok: boolean; hint: string }
 
 /**
  * Registra un run 'failed' a nivel de plataforma (agente NULL) en
- * casino_sync_runs para los casos en que el proceso hijo NUNCA llega a
+ * casino_sync_attempts para los casos en que el proceso hijo NUNCA llega a
  * arrancar (credenciales faltantes o error de spawn) — sin esto, D4 sólo
  * cubre fallos que el propio conector/orquestador ya alcanzó a loguear, y el
  * botón manual quedaba silencioso ante un 503/500 (dashboard sin señal).
@@ -123,14 +119,14 @@ async function recordFailedPlatformRun(
 ): Promise<void> {
   try {
     await query(
-      `INSERT INTO casino_sync_runs
+      `INSERT INTO casino_sync_attempts
          (platform, agente, started_at, finished_at, status, tx_inserted, range_desde, range_hasta, error)
        VALUES ($1, NULL, now(), now(), 'failed', 0, $2, $3, $4)`,
       [platform, range.desde ?? null, range.hasta ?? null, error],
     )
   } catch (e) {
     console.error(
-      '[/api/dashboard/casino/sync] no se pudo registrar el run failed en casino_sync_runs',
+      '[/api/dashboard/casino/sync] no se pudo registrar el run failed en casino_sync_attempts',
       e instanceof Error ? e.message : e,
     )
   }
@@ -147,6 +143,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  if (isCasinoSyncPaused()) {
+    return NextResponse.json({
+      ok: false, code: CASINO_SYNC_PAUSED_CODE, error: CASINO_SYNC_PAUSED_MESSAGE,
+    }, { status: 503 })
+  }
+
   // ── Plataforma ────────────────────────────────────────────────────────────────
   const platformParam = req.nextUrl.searchParams.get('platform')?.trim() || 'zeus'
 
@@ -160,7 +162,7 @@ export async function POST(req: NextRequest) {
   // ── Rango de fechas y agentes (validación de input del usuario) ────────────────
   // Todo esto debe resolverse ANTES del preflight de credenciales: un 400 por
   // input inválido nunca debe registrarse como un sync real fallido en
-  // casino_sync_runs (eso mezclaría rechazos de request con fallos de
+  // casino_sync_attempts (eso mezclaría rechazos de request con fallos de
   // configuración/infra genuinos y ensuciaría el dashboard).
   const desde = req.nextUrl.searchParams.get('desde')
   const hasta  = req.nextUrl.searchParams.get('hasta')
@@ -200,7 +202,7 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Preflight de credenciales — único punto de este endpoint que escribe en
-  // casino_sync_runs (D4/pendiente): si el proceso hijo nunca llega a arrancar
+  // casino_sync_attempts (D4/pendiente): si el proceso hijo nunca llega a arrancar
   // porque falta configuración, el dashboard no debe quedar en silencio.
   const { ok: hasCredentials, hint } = checkCredentials(platformParam)
   if (!process.env.DATABASE_URL?.trim()) {
@@ -275,7 +277,7 @@ export async function POST(req: NextRequest) {
     }, { status: 202 })
   } catch (e) {
     // El proceso hijo nunca llegó a arrancar (p.ej. ENOENT) — nunca va a poder
-    // registrar su propio run en casino_sync_runs, así que lo hacemos acá.
+    // registrar su propio run en casino_sync_attempts, así que lo hacemos acá.
     // El mensaje de spawn() es un error de sistema operativo (ruta/binario),
     // nunca contiene credenciales.
     const message = e instanceof Error ? e.message : String(e)

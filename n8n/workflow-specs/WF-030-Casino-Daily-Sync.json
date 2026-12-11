@@ -7,21 +7,24 @@
           "interval": [
             {
               "field": "cronExpression",
-              "expression": "*/15 * * * *"
+              "expression": "0 4 * * *"
             }
           ]
         }
       },
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0],
+      "position": [
+        0,
+        0
+      ],
       "id": "a1b2c3d4-0001-4000-8000-000000000001",
-      "name": "Cada 15 min"
+      "name": "Diario 04:00 Argentina"
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.PLATFORM_BASE_URL }}/api/cron/casino-sync",
+        "url": "http://casino-daily-sync.railway.internal:8080/api/cron/casino-sync",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -32,18 +35,21 @@
           ]
         },
         "options": {
-          "timeout": 600000,
           "response": {
             "response": {
               "fullResponse": true,
               "neverError": true
             }
-          }
+          },
+          "timeout": 600000
         }
       },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [250, 0],
+      "position": [
+        250,
+        0
+      ],
       "id": "a1b2c3d4-0002-4000-8000-000000000002",
       "name": "Trigger Sync 4 Plataformas + Segmentación"
     },
@@ -53,12 +59,13 @@
           "options": {
             "caseSensitive": true,
             "leftValue": "",
-            "typeValidation": "strict"
+            "typeValidation": "strict",
+            "version": 1
           },
           "conditions": [
             {
               "id": "cond-ok",
-              "leftValue": "={{ $json.body.ok }}",
+              "leftValue": "=  {{ $json.statusCode === 200 && $json.body?.ok === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
@@ -72,7 +79,10 @@
       },
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [500, 0],
+      "position": [
+        500,
+        0
+      ],
       "id": "a1b2c3d4-0003-4000-8000-000000000003",
       "name": "¿OK?"
     },
@@ -80,25 +90,20 @@
       "parameters": {},
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
-      "position": [750, -100],
+      "position": [
+        750,
+        -100
+      ],
       "id": "a1b2c3d4-0004-4000-8000-000000000004",
       "name": "Sync completado OK"
     },
     {
       "parameters": {
-        "values": {
-          "string": [
+        "fields": {
+          "values": [
             {
               "name": "error",
-              "value": "={{ $('Trigger Sync 4 Plataformas + Segmentación').item.json.body.error ?? JSON.stringify($('Trigger Sync 4 Plataformas + Segmentación').item.json.body.platformSummaries ?? {}) }}"
-            },
-            {
-              "name": "status",
-              "value": "={{ $('Trigger Sync 4 Plataformas + Segmentación').item.json.statusCode }}"
-            },
-            {
-              "name": "timestamp",
-              "value": "={{ $now.toISO() }}"
+              "stringValue": "={{ $json.body?.code || $json.body?.error || \"CASINO_SYNC_FAILED\" }}"
             }
           ]
         },
@@ -106,23 +111,29 @@
       },
       "type": "n8n-nodes-base.set",
       "typeVersion": 3,
-      "position": [750, 100],
+      "position": [
+        750,
+        100
+      ],
       "id": "a1b2c3d4-0005-4000-8000-000000000005",
       "name": "Capturar Error"
     },
     {
       "parameters": {
-        "errorMessage": "=Casino Sync falló ({{ $now.toISO() }}): status={{ $json.status }} — {{ $json.error }}"
+        "errorMessage": "=Casino Sync falló ({{ $now.toISO() }}): HTTP {{ $json.statusCode }} — {{ $json.error || $json.body?.code || \"CASINO_SYNC_FAILED\" }}"
       },
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
-      "position": [1000, 100],
+      "position": [
+        1000,
+        100
+      ],
       "id": "a1b2c3d4-0006-4000-8000-000000000006",
       "name": "Falló — Lanzar error"
     }
   ],
   "connections": {
-    "Cada 15 min": {
+    "Diario 04:00 Argentina": {
       "main": [
         [
           {
@@ -176,9 +187,11 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": ""
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "timezone": "America/Argentina/Buenos_Aires",
+    "callerPolicy": "workflowsFromSameOwner"
   },
   "staticData": null,
   "meta": {
@@ -187,38 +200,50 @@
   "pinData": {},
   "versionId": "3",
   "triggerCount": 0,
-  "tags": ["casino", "sync", "scheduled"],
+  "tags": [
+    "casino",
+    "sync",
+    "scheduled"
+  ],
   "_readme": {
+    "estado_2026_09_23": "Worker independiente desplegado y probado en red privada: health 200, sin secreto 401 y pausa 503. Canary pendiente; redeploy posterior tras settings de health FAILED, despliegue anterior SUCCESS sigue activo. Borrador n8n con destino privado modificado; guardado, prueba y publicación pendientes. Workflow no activo.",
     "IMPORTANTE_fase4": [
-      "Este workflow es el ÚNICO disparador programado de la sincronización de casino (D4 del plan).",
-      "Antes disparaba POST /api/dashboard/casino/sync a las 04:00 UTC una vez al día; ahora dispara",
-      "POST /api/cron/casino-sync cada 15 minutos, que sincroniza las 4 plataformas (zeus/bet30/ganamos/argenbet)",
-      "+ segmentación + recompute de prioridades vía scripts/pipeline-diario.js.",
-      "POST /api/dashboard/casino/sync sigue existiendo pero queda RESERVADO para el botón manual del",
-      "dashboard (una sola plataforma, bajo demanda) — no debe programarse ningún otro cron/trigger",
-      "contra ese endpoint ni contra sync-casino-players-live.js/pipeline-diario.js directamente. Ambas",
-      "vías comparten el mismo advisory lock por plataforma (scripts/lib/casino-sync-orchestrator.js),",
-      "así que no pueden pisarse, pero mantener un solo disparador programado evita ambigüedad operativa.",
-      "Si existía otro cron (Railway scheduled job, GitHub Actions, etc.) apuntando a",
-      "sync-casino-players-live.js o pipeline-diario.js directamente, DESACTIVARLO al aplicar este workflow."
+      "Único disparador programado: una vez al día a las 04:00 America/Argentina/Buenos_Aires, por pedido del propietario.",
+      "POST al worker casino-daily-sync por red privada Railway; el panel productivo no tiene compilada /api/cron/casino-sync.",
+      "El worker ejecuta el pipeline legacy con bridge para Argenbet/Ganamos: Zeus, Bet30, Argenbet y Ganamos al final; luego segmentación y recálculo de prioridades si todos terminaron bien.",
+      "El panel manual permanece separado y pausado. No programar otro cron contra el botón manual, sync-casino-players-live.js o pipeline-diario.js.",
+      "Exclusión local y global del worker: pg_try_advisory_lock(7125, hashtext(casino_sync:daily_worker)) en sesión dedicada puerto 5432. Los locks por plataforma del SyncRunStore legacy siguen intactos y coordinan con el runtime productivo.",
+      "No se utiliza scripts/lib/casino-sync-orchestrator.js del árbol local nuevo. No se cambian migraciones ni se declaran cursores históricos por bootstrap.",
+      "La corrida no envía mensajes. Cambia transacciones, segmentación y prioridades mediante los pasos existentes."
     ],
     "flujo": [
-      "1. Cron dispara cada 15 minutos",
-      "2. POST /api/cron/casino-sync (header x-cron-secret) corre scripts/pipeline-diario.js EN FOREGROUND",
-      "   (la request espera la corrida completa: 4 plataformas + segmentación + prioridades) y devuelve",
-      "   el resumen real por plataforma — nunca un 202 'accepted' seguido de un fallo invisible.",
-      "3. Si ok=true (HTTP 200) → NoOp (éxito, ejecución verde)",
-      "4. Si ok=false (HTTP 207/401/500/503) → Set captura detalles → StopAndError (ejecución roja, alerta en n8n)"
+      "1. Schedule dispara a las 04:00 Argentina y POST sin body con x-cron-secret tomado de CASINO_CRON_SECRET.",
+      "2. Worker autentica y respeta CASINO_SYNC_PAUSED antes de DB/spawn; aplica lock global y espera el pipeline en foreground.",
+      "3. Sólo statusCode===200 Y body.ok===true pasan al NoOp de éxito; nunca 202 ni 207 como éxito.",
+      "4. Respuestas 401/409/502/503/504 o body.ok distinto de true pasan a Capturar Error y StopAndError; body.code conserva el diagnóstico agregado. Fallo de red/timeout del nodo también falla la ejecución.",
+      "5. neverError=true permite evaluar la respuesta HTTP completa; no convierte un error HTTP en éxito porque el IF exige ambas condiciones."
     ],
     "env_vars_n8n": [
-      "PLATFORM_BASE_URL   = URL base del frontend (ej: https://tu-app.railway.app)",
-      "CASINO_CRON_SECRET  = mismo valor que CASINO_CRON_SECRET/CRON_SECRET en el servidor (ver env_vars_railway)"
+      "CASINO_CRON_SECRET = referencia Railway al CRON_SECRET del panel, compartido con el worker. No escribir el secreto en el workflow.",
+      "La URL del worker es fija y privada; este workflow no usa PLATFORM_BASE_URL. n8n y worker deben estar en la misma red privada del entorno Railway."
     ],
-    "env_vars_railway": [
-      "CRON_SECRET = secreto compartido — protege /api/cron/casino-sync Y /api/contacts/recompute-priorities",
-      "Credenciales por plataforma — ver .env.example y src/casino-connectors/README.md",
-      "DATABASE_URL = ya configurado"
+    "env_vars_worker": [
+      "PORT=8080; escucha IPv6 e IPv4 dualstack, sin dominio público requerido.",
+      "CRON_SECRET compartido con panel/n8n; CASINO_SYNC_PAUSED=true al desplegar y false sólo para la prueba/activación controlada.",
+      "DATABASE_URL al destino productivo de sesión 5432; CASINO_DB_EXPECTED_HOST y CASINO_DB_EXPECTED_DATABASE explícitos; CASINO_DB_EXPECTED_PORT opcional 5432.",
+      "Credenciales de conectores por entorno privado del worker; actualmente 14 variables de credenciales Ganamos/Argenbet y 15 de configuración/referencias configuradas.",
+      "CRON_APP_URL = origen del panel para /api/contacts/recompute-priorities; no es la URL del worker. El panel conserva su pausa de sync independiente."
     ],
-    "nota_timing": "El endpoint responde solo cuando el pipeline completo termina — puede tardar varios minutos en una carga grande; el timeout del nodo HTTP está en 10 minutos. La ventana incremental normal (D4, ~30 min por agente) es rápida."
+    "setup": [
+      "Conservar la imagen n8n fijada por digest y el paquete worker reproducible con lockfile/manifiesto privado.",
+      "Revisar canary real y resultados por plataforma antes de activar; health 200 y los tests offline no certifican una carga real.",
+      "Guardar el destino privado y ejecutar una prueba manual controlada antes de publicar. Las mejoras locales del IF HTTP 200+body.ok y captura body.code quedan documentadas pendientes de reflejar en UI, sin bloquear por sí solas el contrato vigente del worker.",
+      "Confirmar ausencia de otros schedules de casino, publicar/activar sólo tras la prueba aprobada y comprobar la primera corrida programada.",
+      "Segmentación conserva una limitación legacy: LasVegas queda excluido aunque Zeus tenga seis agentes configurados."
+    ],
+    "nota_timing": "Worker 540 s total; HTTP n8n 600 s. En timeout/pérdida de lock/cierre de cliente se termina el grupo de procesos y se espera su cierre antes de liberar la sesión del lock. Días ya comprometidos pueden permanecer aunque la corrida global falle; los cursores no inventan cobertura.",
+    "evidencia_build": "Node 20.20.2: 73 tests offline aprobados (42 bridge + 14 pipeline + 17 worker), más 14 SQL locales separados. Canary productivo aún pendiente en este checkpoint.",
+    "diferencias_ui_pendientes": "La UI del borrador todavía sólo comprueba body.ok===true, seguro porque el worker devuelve ok:true únicamente con HTTP 200. Esta especificación local agrega statusCode===200 y captura body.code: cambios NO aplicados ni probados en la UI. No confundir este archivo con evidencia de guardado/publicación del workflow.",
+    "prerrequisitos_pendientes_2026_09_23": "El redeploy posterior del worker falló antes de arrancar; anterior SUCCESS continúa activo. La API rechazó railwayConfigFile obsoleto y se prepara settings de health por API, todavía no acreditados. Revisión automática detuvo guardado/prueba real por deploy fallido y secreto no verificado desde n8n. Nuevo POST /api/cron/casino-sync/check autenticado y sin DB, locks ni procesos preparado (21 tests del worker offline), pendiente build/despliegue y chequeo n8n antes del canary."
   }
 }

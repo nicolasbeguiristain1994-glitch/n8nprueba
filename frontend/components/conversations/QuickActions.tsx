@@ -1,4 +1,5 @@
 'use client'
+import { useCurrentUser } from '@/lib/useCurrentUser'
 import { useState } from 'react'
 import { Crown, Clock, UserCheck, CheckCircle2, Ban, ShieldOff, Loader2, Check } from 'lucide-react'
 import type { Conv } from '@/lib/scoring/conversation-scoring'
@@ -15,7 +16,7 @@ function ActionButton({
     <button
       onClick={onClick}
       disabled={loading || disabled}
-      className="flex items-center gap-2 w-full text-xs px-2.5 py-1.5 rounded border border-gray-100 text-gray-600 hover:bg-gray-50 hover:text-gray-900 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+      className="flex items-center gap-2 w-full text-xs px-2.5 py-1.5 rounded border border-border text-muted-foreground hover:bg-background hover:text-foreground transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
     >
       {loading
         ? <Loader2 size={13} className="animate-spin shrink-0" />
@@ -28,9 +29,10 @@ function ActionButton({
   )
 }
 
-interface Props { phone: string; conv: Conv | undefined; onRefresh?: () => void }
+interface Props { agent?: string; phone: string; conv: Conv | undefined; onRefresh?: () => void }
 
-export function QuickActions({ phone, conv, onRefresh }: Props) {
+export function QuickActions({ phone, conv, onRefresh, agent }: Props) {
+  const { permissions } = useCurrentUser()
   const [loading, setLoading] = useState<ActionKey | null>(null)
   const [done,    setDone]    = useState<ActionKey | null>(null)
   const [showFU,  setShowFU]  = useState(false)
@@ -52,7 +54,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
   })
 
   const markProcess = () => run('process', async () => {
-    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/status`, {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/status?agent=${encodeURIComponent(agent || 'none')}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ flow: 'en_proceso' }),
     })
@@ -60,7 +62,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
   })
 
   const resolveProcess = () => run('resolve', async () => {
-    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/status`, {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/status?agent=${encodeURIComponent(agent || 'none')}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ flow: null }),
     })
@@ -71,7 +73,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
     if (!fuDate) return
     const label = new Date(fuDate + 'T00:00').toLocaleDateString('es-AR', { day: '2-digit', month: 'short', year: 'numeric' })
     const content = `📅 Seguimiento programado: ${label}${fuNote.trim() ? ` — ${fuNote.trim()}` : ''}`
-    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/notes`, {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/notes?agent=${encodeURIComponent(agent || 'none')}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content }),
     })
@@ -81,7 +83,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
   const addToBlacklist = () => {
     if (!confirm('¿Agregar este contacto a la blacklist? No recibirá más mensajes automáticos.')) return
     run('blacklist', async () => {
-      const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/blacklist`, {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/blacklist?agent=${encodeURIComponent(agent || 'none')}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Manual desde CRM' }),
       })
@@ -90,7 +92,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
   }
 
   const removeFromBlacklist = () => run('unblacklist', async () => {
-    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/blacklist`, {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(phone)}/blacklist?agent=${encodeURIComponent(agent || 'none')}`, {
       method: 'PATCH',
     })
     if (res.ok) { flash('unblacklist'); onRefresh?.() }
@@ -99,9 +101,10 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
   const inProcess      = conv?.conv_flow === 'en_proceso'
   const isBlacklisted  = conv?.is_blacklisted === true
 
+  if (!permissions.conversations?.includes('update')) return null
   return (
-    <div className="px-3 py-2.5 border-b border-gray-100">
-      <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wide mb-2">
+    <div className="px-3 py-2.5 border-b border-border">
+      <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide mb-2">
         Acciones rápidas
       </p>
       <div className="space-y-1">
@@ -111,13 +114,13 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
           icon={<Crown size={13} className="text-yellow-600 shrink-0" />}
           onClick={markVip}
           loading={loading === 'vip'} done={done === 'vip'}
-          disabled={!conv?.contact_id}
+          disabled={!conv?.contact_id || !permissions.contacts?.includes('update')}
         />
 
         {inProcess ? (
           <ActionButton
             label="Resolver (quitar En Proceso)"
-            icon={<CheckCircle2 size={13} className="text-gray-500 shrink-0" />}
+            icon={<CheckCircle2 size={13} className="text-muted-foreground shrink-0" />}
             onClick={resolveProcess}
             loading={loading === 'resolve'} done={done === 'resolve'}
           />
@@ -132,25 +135,25 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
 
         <ActionButton
           label="Programar seguimiento"
-          icon={<Clock size={13} className="text-indigo-600 shrink-0" />}
+          icon={<Clock size={13} className="text-primary shrink-0" />}
           onClick={() => setShowFU(v => !v)}
           loading={loading === 'schedule'} done={done === 'schedule'}
         />
 
         {showFU && (
-          <div className="p-2 bg-indigo-50 border border-indigo-100 rounded space-y-1.5">
+          <div className="p-2 bg-accent border border-indigo-100 rounded space-y-1.5">
             <input
               type="date"
               value={fuDate}
               onChange={e => setFuDate(e.target.value)}
-              className="w-full text-xs border border-gray-200 rounded px-2 py-1 focus:outline-none focus:border-indigo-300"
+              className="w-full text-xs border border-border rounded px-2 py-1 focus:outline-none focus:border-indigo-300"
             />
             <input
               type="text"
               value={fuNote}
               onChange={e => setFuNote(e.target.value)}
               placeholder="Nota (opcional)"
-              className="w-full text-xs border border-gray-200 rounded px-2 py-1 focus:outline-none focus:border-indigo-300 placeholder:text-gray-300"
+              className="w-full text-xs border border-border rounded px-2 py-1 focus:outline-none focus:border-indigo-300 placeholder:text-muted-foreground/60"
             />
             <button
               onClick={saveFollowUp}
@@ -165,7 +168,7 @@ export function QuickActions({ phone, conv, onRefresh }: Props) {
         {isBlacklisted ? (
           <ActionButton
             label="Remover de blacklist"
-            icon={<ShieldOff size={13} className="text-gray-500 shrink-0" />}
+            icon={<ShieldOff size={13} className="text-muted-foreground shrink-0" />}
             onClick={removeFromBlacklist}
             loading={loading === 'unblacklist'} done={done === 'unblacklist'}
           />

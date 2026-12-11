@@ -11,14 +11,14 @@ function emptyPool() {
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] }
     if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] }
     if (sql.includes('MAX(fecha_hora_utc)')) return { rows: [{ last: null }] }
-    if (/SELECT[\s\S]+FROM casino_sync_runs/.test(sql)) return { rows: [] }
-    if (sql.startsWith('INSERT INTO casino_sync_runs')) {
+    if (/SELECT[\s\S]+FROM casino_sync_attempts/.test(sql)) return { rows: [] }
+    if (sql.startsWith('INSERT INTO casino_sync_attempts')) {
       const [platform, agente, started_at, range_desde, range_hasta] = params
       const row = { id: ++id, platform, agente, started_at, range_desde, range_hasta, status: 'running' }
       runs.push(row)
       return { rows: [{ id: row.id }] }
     }
-    if (sql.startsWith('UPDATE casino_sync_runs')) {
+    if (sql.startsWith('UPDATE casino_sync_attempts')) {
       if (['ok', 'failed'].includes(params[1])) {
         const row = runs.find((r) => r.id === params[0])
         if (row) row.status = params[1]

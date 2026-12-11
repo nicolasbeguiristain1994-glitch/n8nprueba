@@ -6,6 +6,7 @@ import { evaluateAutomations } from '@/lib/automation-engine'
 import { notify } from '@/lib/notify'
 import { parseInstancesResponse } from '@/lib/evolution-utils'
 import { sseEmitter } from '@/lib/sse-events'
+import { recordInboundSubscription } from '@/lib/line-subscriptions'
 
 // ── Palabras clave de opt-out ─────────────────────────────────────────────────
 // Comparación normalizada: sin acentos, minúsculas, trim.
@@ -156,14 +157,22 @@ export async function POST(req: NextRequest) {
       // Idempotent insert — unique index on evolution_message_id handles dedup
       await query(
         `INSERT INTO whatsapp_messages
-           (phone_number, message_body, direction, status, evolution_message_id, created_at)
-         VALUES ($1, $2, 'inbound', 'received', $3, $4)
+           (phone_number, message_body, direction, status, evolution_message_id, created_at, line_id)
+         VALUES ($1, $2, 'inbound', 'received', $3, $4, (SELECT id FROM whatsapp_lines WHERE evolution_instance=$5 LIMIT 1))
          ON CONFLICT (evolution_message_id) WHERE evolution_message_id IS NOT NULL DO NOTHING`,
-        [phone, body_text, msgId || null, sent_at]
+        [phone, body_text, msgId || null, sent_at, typeof body.instance === 'string' ? body.instance : null]
       )
 
       // Notificar en tiempo real a todos los clientes SSE conectados
       sseEmitter.emit('update', { source: 'message' })
+
+      // Subscription evidence must come from a direct inbound event, never an
+      // outbound echo, group, status broadcast, or a LID mistaken for a phone.
+      if (key.fromMe === false && jid.endsWith('@s.whatsapp.net') && typeof body_text === 'string'
+        && await recordInboundSubscription({provider:'evolution',sourceId:typeof body.instance==='string'?body.instance:'',
+          phone,text:body_text,messageId:msgId,timestamp:ts,isStop:isOptOut(body_text)})) {
+        return NextResponse.json({ ok: true })
+      }
 
       // ── Detección de opt-out automático ──────────────────────────────────────
       // Si el mensaje contiene una keyword de baja, agrega el número a blacklist.
@@ -244,7 +253,7 @@ export async function POST(req: NextRequest) {
         const messageId = insertedMsg[0]?.id ?? null
 
         // Fire-and-forget: no bloquea la respuesta al webhook
-        void evaluateAutomations(phone, body_text, messageId)
+        await evaluateAutomations(phone, body_text, messageId, { provider: 'evolution', instance: typeof body.instance === 'string' ? body.instance : '' })
       }
 
       return NextResponse.json({ ok: true })

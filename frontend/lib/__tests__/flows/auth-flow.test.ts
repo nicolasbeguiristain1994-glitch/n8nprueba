@@ -1,3 +1,5 @@
+// These flow tests exercise the in-memory limiter independently of local services.
+vi.hoisted(() => { delete process.env.REDIS_URL })
 // @vitest-environment node
 /**
  * Flujo de autenticación completo (Fase 5).

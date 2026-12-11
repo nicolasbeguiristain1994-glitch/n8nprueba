@@ -2,7 +2,7 @@
 
 /**
  * Best-effort redaction for error messages that get PERSISTED
- * (casino_sync_runs.error) or logged from a layer that didn't already
+ * (casino_sync_attempts.error) or logged from a layer that didn't already
  * sanitize its own message (connectors do this themselves — see
  * ZeusConnector.authenticate()'s `redact()` — this is the orchestrator-level
  * backstop for constructor/authenticate/unexpected errors that reach

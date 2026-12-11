@@ -65,7 +65,7 @@
         "adminzeus": "23851856",
         "adminroyal": "24044323",
         "admbigwin": "24045611",
-        "amdfarabet": "24050612",
+        "adminfara": "24050926",
         "adminimperio": "34139043"
       },
       "responseMapping": {
@@ -85,7 +85,7 @@
       "playerTokenEnvVar": "ARGENBET_PLAYER_TOKEN",
       "adminUserEnvVar": "ARGENBET_ADMIN_USER",
       "adminPasswordEnvVar": "ARGENBET_ADMIN_PASSWORD",
-      "loginUrl": null,
+      "loginUrl": "https://admin.argenbet.net/api/backoffice/v1/auth/signin",
       "endpoint": "/api/backoffice/v1/account-transfers/player",
       "timezone": "-03",
       "maxPages": 500,
